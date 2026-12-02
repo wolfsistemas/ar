@@ -15,3 +15,7 @@ npm-debug.log*
 # Tipos gerados
 next-env.d.ts
 tsconfig.tsbuildinfo
+/freebuff-sites-build/
+/.open-next/
+/.wrangler/
+.secret-dburl.txt

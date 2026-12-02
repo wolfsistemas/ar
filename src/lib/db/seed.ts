@@ -1,4 +1,4 @@
-import type { PGlite } from "@electric-sql/pglite";
+import type { Db as DbInterface } from "./index";
 import priceTable from "../../../db/prices.json";
 
 /**
@@ -13,7 +13,7 @@ import priceTable from "../../../db/prices.json";
 const productPrice = (name: string) => priceTable.products[name as keyof typeof priceTable.products] ?? 0;
 const servicePrice = (name: string) => priceTable.services[name as keyof typeof priceTable.services] ?? 0;
 
-type Db = PGlite;
+type Db = DbInterface;
 
 async function insertRow(db: Db, table: string, data: Record<string, unknown>): Promise<string> {
   const keys = Object.keys(data);

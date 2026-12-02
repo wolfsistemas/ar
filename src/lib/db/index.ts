@@ -1,20 +1,12 @@
-import { PGlite } from "@electric-sql/pglite";
-// Importados sem o prefixo "node:" para que o webpack do Next não tente
-// resolver o esquema ao compilar o instrumentation (que também é compilado
-// para o runtime edge, embora só execute no Node).
 import fs from "fs";
 import path from "path";
 import { seed } from "./seed";
 
-/**
- * Camada de acesso ao banco.
- *
- * O app roda hoje em PGlite: PostgreSQL real compilado para WASM, persistido em
- * disco. Todo o SQL é PostgreSQL padrão, então o mesmo esquema e as mesmas
- * consultas funcionam no Supabase sem reescrita — basta trocar o driver.
- */
-
-type Db = PGlite;
+export interface Db {
+  query<T = any>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
+  exec(sql: string): Promise<void>;
+  transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T>;
+}
 
 const globalForDb = globalThis as unknown as {
   __climaorcaDb?: Db;
@@ -43,7 +35,6 @@ async function applyMigration(client: Db, id: string, file: string) {
 }
 
 async function applySchema(client: Db) {
-  // _app_migrations deve existir antes das migrações.
   await client.exec(
     "CREATE TABLE IF NOT EXISTS _app_migrations (id text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())",
   );
@@ -51,12 +42,92 @@ async function applySchema(client: Db) {
   await applyMigration(client, "002_auth_multitenant", "002_auth_multitenant.sql");
 }
 
-async function openDatabase(): Promise<Db> {
+async function openPgLite(): Promise<Db> {
+  const { PGlite } = await import("@electric-sql/pglite");
   const client = await PGlite.create(dataDir(), { relaxedDurability: true });
   await client.waitReady;
-  await applySchema(client);
-  await seed(client);
-  return client;
+  const db: Db = {
+    async query<T>(sql: string, params?: unknown[]) {
+      const r = await client.query<T>(sql, (params ?? []) as never[]);
+      return { rows: r.rows };
+    },
+    async exec(sql: string) {
+      await client.exec(sql);
+    },
+    async transaction<T>(fn: (tx: Db) => Promise<T>) {
+      return client.transaction(async (tx: any) => {
+        const wrapped: Db = {
+          async query<T2>(s: string, p?: unknown[]) {
+            const r = await tx.query(s, (p ?? []) as never[]);
+            return { rows: r.rows };
+          },
+          async exec(s) {
+            await tx.exec(s);
+          },
+          async transaction<T2>(fn2: (tx: Db) => Promise<T2>) {
+            return tx.transaction(async (tx2: any) => fn2(wrapped));
+          },
+        };
+        return fn(wrapped);
+      });
+    },
+  };
+  await applySchema(db);
+  await seed(db);
+  return db;
+}
+
+async function openPostgres(): Promise<Db> {
+  const { Pool } = await import("pg");
+  const pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: process.env.DATABASE_URL?.includes("supabase.co")
+      ? { rejectUnauthorized: false }
+      : undefined,
+  });
+  const db: Db = {
+    async query<T>(sql: string, params?: unknown[]) {
+      const r = await pool.query(sql, (params ?? []) as any[]);
+      return { rows: r.rows as T[] };
+    },
+    async exec(sql: string) {
+      await pool.query(sql);
+    },
+    async transaction<T>(fn: (tx: Db) => Promise<T>) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const tx: Db = {
+          async query<T2>(s: string, p?: unknown[]) {
+            const r = await client.query(s, (p ?? []) as any[]);
+            return { rows: r.rows as T2[] };
+          },
+          async exec(s) {
+            await client.query(s);
+          },
+          async transaction<T2>(fn2: (tx: Db) => Promise<T2>) {
+            // nested transactions not needed
+            return fn2(tx);
+          },
+        };
+        const res = await fn(tx);
+        await client.query("COMMIT");
+        return res;
+      } catch (e) {
+        await client.query("ROLLBACK");
+        throw e;
+      } finally {
+        client.release();
+      }
+    },
+  };
+  // Schema is already applied on Supabase; skip fs reads (not available on Workers).
+  return db;
+}
+
+async function openDatabase(): Promise<Db> {
+  if (process.env.DATABASE_URL) return openPostgres();
+  return openPgLite();
 }
 
 export async function getDb(): Promise<Db> {
@@ -70,44 +141,34 @@ export async function getDb(): Promise<Db> {
   return globalForDb.__climaorcaInit;
 }
 
-/** Executa um SELECT e devolve as linhas tipadas. */
 export async function query<T>(sql: string, params: unknown[] = []): Promise<T[]> {
   const db = await getDb();
-  const result = await db.query<T>(sql, params as never[]);
+  const result = await db.query<T>(sql, params);
   return result.rows;
 }
 
-/** Executa um SELECT que deve devolver no máximo uma linha. */
 export async function queryOne<T>(sql: string, params: unknown[] = []): Promise<T | null> {
   const rows = await query<T>(sql, params);
   return rows[0] ?? null;
 }
 
-/** Executa comandos (INSERT/UPDATE/DELETE) e devolve as linhas afetadas. */
 export async function execute<T>(sql: string, params: unknown[] = []): Promise<T[]> {
   const db = await getDb();
-  const result = await db.query<T>(sql, params as never[]);
+  const result = await db.query<T>(sql, params);
   return result.rows;
 }
 
-/** Transação atômica. */
 export async function transaction<T>(fn: (db: Db) => Promise<T>): Promise<T> {
   const db = await getDb();
-  return db.transaction(async (tx) => fn(tx as unknown as Db));
+  return db.transaction(async (tx) => fn(tx));
 }
 
-/**
- * Define o tenant corrente na conexão (para RLS no Supabase).
- * No PGlite local é no-op seguro (set_config existe).
- */
 export async function setOrgContext(orgId: string): Promise<void> {
   const db = await getDb();
   await db.query("SELECT set_config('app.current_org_id', $1, true)", [orgId]);
 }
 
-/** Organização padrão (instalação single-tenant) — fallback sem sessão. */
 export async function getOrganizationId(): Promise<string> {
-  // Tenta obter da sessão corrente (multitenant). Fallback: primeira org.
   try {
     const { getCurrentOrgId } = await import("@/lib/auth");
     const orgId = await getCurrentOrgId();
