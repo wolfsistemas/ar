@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink-950: #0a1622;
+  --color-ink-900: #0f2135;
+  --color-ink-800: #17324b;
+  --color-ink-700: #234b6b;
+  --color-ink-600: #33658a;
+  --color-ink-500: #4b86ad;
+  --color-brand-50: #eef7fd;
+  --color-brand-100: #d6ecfa;
+  --color-brand-200: #b0dcf5;
+  --color-brand-300: #79c5ec;
+  --color-brand-400: #3ea8dd;
+  --color-brand-500: #1789c4;
+  --color-brand-600: #0e6ea5;
+  --color-brand-700: #0e4f7f;
+  --color-brand-800: #103f63;
+  --color-brand-900: #0f3550;
+  --color-ice-400: #22b8cf;
+  --color-ice-500: #12a3bb;
+  --color-surface: #f5f8fb;
+  --font-sans: "Segoe UI", ui-sans-serif, system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --radius-xl2: 1.25rem;
+}
+
+:root {
+  color-scheme: light;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background-color: var(--color-surface);
+  color: var(--color-ink-900);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+/* Números monetários sempre alinhados */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Scrollbar discreta */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: #c8d6e2;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Evita zoom automático em inputs no iOS (fonte >= 16px) */
+input,
+select,
+textarea,
+button {
+  font-size: 16px;
+}
+
+@media (min-width: 768px) {
+  input,
+  select,
+  textarea,
+  button {
+    font-size: 14px;
+  }
+}
+
+@keyframes fadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: fadeUp 0.22s ease-out both;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

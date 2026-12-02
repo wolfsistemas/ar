@@ -1,0 +1,17 @@
+node_modules/
+.next/
+out/
+build/
+.DS_Store
+*.log
+npm-debug.log*
+
+# Banco local (PGlite) - nunca versionar
+.data/
+.env
+.env.local
+.env*.local
+
+# Tipos gerados
+next-env.d.ts
+tsconfig.tsbuildinfo
