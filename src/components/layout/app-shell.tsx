@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Snowflake, FilePlus2, FileText, Settings, Wrench, LayoutDashboard } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { logoutAction } from "@/server/actions/auth";
 
 const nav = [
   { href: "/", label: "Início", icon: LayoutDashboard },
@@ -14,6 +15,10 @@ const nav = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+
+  if (pathname === "/login") {
+    return <>{children}</>;
+  }
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-7xl flex-col">
@@ -51,6 +56,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
+          <button
+            onClick={() => logoutAction()}
+            className="hidden md:inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-[13px] font-medium text-slate-600 hover:bg-slate-100"
+          >
+            Sair
+          </button>
           <Link
             href="/orcamentos/novo"
             className="inline-flex h-9 items-center gap-2 rounded-lg bg-brand-700 px-3 text-[13px] font-semibold text-white shadow-sm hover:bg-brand-800 md:hidden"

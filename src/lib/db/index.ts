@@ -31,27 +31,29 @@ function migrationsDir() {
   return path.join(process.cwd(), "db");
 }
 
-async function applySchema(client: Db) {
-  const file = path.join(migrationsDir(), "001_schema.sql");
-  const sql = fs.readFileSync(file, "utf8");
+async function applyMigration(client: Db, id: string, file: string) {
   const applied = await client.query<{ id: string }>(
     "SELECT id FROM _app_migrations WHERE id = $1",
-    ["001_schema"],
+    [id],
   );
-  if (applied.rows.length === 0) {
-    await client.exec(sql);
-    await client.query("INSERT INTO _app_migrations (id) VALUES ($1) ON CONFLICT DO NOTHING", [
-      "001_schema",
-    ]);
-  }
+  if (applied.rows.length > 0) return;
+  const sql = fs.readFileSync(path.join(migrationsDir(), file), "utf8");
+  await client.exec(sql);
+  await client.query("INSERT INTO _app_migrations (id) VALUES ($1) ON CONFLICT DO NOTHING", [id]);
+}
+
+async function applySchema(client: Db) {
+  // _app_migrations deve existir antes das migrações.
+  await client.exec(
+    "CREATE TABLE IF NOT EXISTS _app_migrations (id text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())",
+  );
+  await applyMigration(client, "001_schema", "001_schema.sql");
+  await applyMigration(client, "002_auth_multitenant", "002_auth_multitenant.sql");
 }
 
 async function openDatabase(): Promise<Db> {
   const client = await PGlite.create(dataDir(), { relaxedDurability: true });
   await client.waitReady;
-  await client.exec(
-    "CREATE TABLE IF NOT EXISTS _app_migrations (id text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())",
-  );
   await applySchema(client);
   await seed(client);
   return client;
@@ -94,8 +96,25 @@ export async function transaction<T>(fn: (db: Db) => Promise<T>): Promise<T> {
   return db.transaction(async (tx) => fn(tx as unknown as Db));
 }
 
-/** Organização padrão (instalação single-tenant). */
+/**
+ * Define o tenant corrente na conexão (para RLS no Supabase).
+ * No PGlite local é no-op seguro (set_config existe).
+ */
+export async function setOrgContext(orgId: string): Promise<void> {
+  const db = await getDb();
+  await db.query("SELECT set_config('app.current_org_id', $1, true)", [orgId]);
+}
+
+/** Organização padrão (instalação single-tenant) — fallback sem sessão. */
 export async function getOrganizationId(): Promise<string> {
+  // Tenta obter da sessão corrente (multitenant). Fallback: primeira org.
+  try {
+    const { getCurrentOrgId } = await import("@/lib/auth");
+    const orgId = await getCurrentOrgId();
+    if (orgId) return orgId;
+  } catch {
+    // auth module may not be available during seed
+  }
   const row = await queryOne<{ id: string }>("SELECT id FROM organizations ORDER BY created_at LIMIT 1");
   if (!row) throw new Error("Organização não inicializada");
   return row.id;

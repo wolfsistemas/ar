@@ -28,6 +28,15 @@ npm run db:reset   # apaga o banco local (.data/pgdata)
 npm run db:prices  # reaplica db/prices.json ao banco existente
 ```
 
+## Autenticação e multitenant
+
+- Login via `/login` com verificação no banco (senha com scrypt).
+- No primeiro acesso, o formulário cria a conta administradora e a organização.
+- Sessão em cookie httpOnly (7 dias). Logout em `Sair`.
+- Dados são isolados por `org_id` (multitenant). Políticas RLS no Supabase
+  filtram por `app.current_org_id`.
+- Middleware redireciona rotas protegidas para `/login`.
+
 ## Banco de dados
 
 O esquema está em `db/001_schema.sql`. O seed inicial (configuração, produtos,
