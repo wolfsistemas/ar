@@ -5,8 +5,33 @@ import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Download } from "lucide-react";
 import { getQuote } from "@/lib/quotes";
-import { loadOrganization, loadPaymentMethods } from "@/lib/catalog";
+import { loadDocumentTemplate, loadOrganization, loadPaymentMethods } from "@/lib/catalog";
 import { PageError, PageLoading } from "@/components/ui/page-state";
+
+/**
+ * O react-pdf precisa dos bytes da imagem. Baixamos a logo e entregamos como data URL
+ * para embutir no PDF; se a URL não for uma imagem direta (Drive, Instagram, etc. ou
+ * sem CORS), devolvemos null e o documento cai nas iniciais da empresa.
+ */
+async function logoToDataUrl(url: string | null | undefined): Promise<string | null> {
+  const value = url?.trim();
+  if (!value) return null;
+  if (value.startsWith("data:image/")) return value;
+  try {
+    const response = await fetch(value, { mode: "cors" });
+    if (!response.ok) return null;
+    const blob = await response.blob();
+    if (blob.type !== "image/png" && blob.type !== "image/jpeg") return null;
+    return await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
 
 function PdfPreview() {
   const params = useSearchParams();
@@ -23,12 +48,15 @@ function PdfPreview() {
     (async () => {
       try {
         if (!id) throw new Error("Orçamento não informado.");
-        const [detail, org, payments] = await Promise.all([
+        const [detail, org, payments, doc] = await Promise.all([
           getQuote(id),
           loadOrganization(),
           loadPaymentMethods(),
+          loadDocumentTemplate(),
         ]);
         if (!detail) throw new Error("Orçamento não encontrado.");
+
+        const logoUrl = await logoToDataUrl(org.logoUrl);
 
         const paymentName =
           payments.find((payment) => payment.id === detail.quote.payment_method_id)?.name ?? null;
@@ -44,6 +72,8 @@ function PdfPreview() {
           customer: detail.customer,
           org,
           paymentName,
+          logoUrl,
+          showLogo: doc?.show_logo ?? true,
         }) as never;
         const blob = await pdf(element).toBlob();
 
@@ -69,6 +99,7 @@ function PdfPreview() {
       if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
     };
   }, [id, download]);
+
 
   if (error) {
     return (

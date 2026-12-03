@@ -1,4 +1,4 @@
-import { Document, Page, StyleSheet, Text, View } from "@react-pdf/renderer";
+import { Document, Image, Page, StyleSheet, Text, View } from "@react-pdf/renderer";
 import type { Organization } from "@/lib/catalog";
 import type { QuoteCustomerRow, QuoteItemRow, QuoteRow } from "@/lib/quotes";
 import { totalsFromItems } from "@/lib/quotes";
@@ -19,13 +19,18 @@ export function QuoteDocument({
   customer,
   org,
   paymentName,
+  logoUrl = null,
+  showLogo = true,
 }: {
   quote: QuoteRow;
   items: QuoteItemRow[];
   customer: QuoteCustomerRow | null;
   org: Organization;
   paymentName: string | null;
+  logoUrl?: string | null;
+  showLogo?: boolean;
 }) {
+  const brandLogo = showLogo ? logoUrl : null;
   const primary = org.primaryColor || "#0e4f7f";
   const accent = org.secondaryColor || "#22b8cf";
   const totals = totalsFromItems(quote, items);
@@ -41,6 +46,7 @@ export function QuoteDocument({
       width: 32, height: 32, borderRadius: 8, backgroundColor: primary, color: "#ffffff",
       alignItems: "center", justifyContent: "center", fontSize: 13, fontFamily: "Helvetica-Bold",
     },
+    logo: { width: 120, height: 40, objectFit: "contain", marginRight: 2 },
     companyName: { fontSize: 12, fontFamily: "Helvetica-Bold" },
     muted: { color: "#64748b", fontSize: 8 },
     docTitle: { fontSize: 15, fontFamily: "Helvetica-Bold", textAlign: "right", color: primary },
@@ -96,9 +102,13 @@ export function QuoteDocument({
       <Page size="A4" style={styles.page} wrap>
         <View style={styles.headerRow}>
           <View style={styles.brand}>
-            <View style={styles.mark}>
-              <Text>{initials || "CO"}</Text>
-            </View>
+            {brandLogo ? (
+              <Image src={brandLogo} style={styles.logo} />
+            ) : (
+              <View style={styles.mark}>
+                <Text>{initials || "CO"}</Text>
+              </View>
+            )}
             <View>
               <Text style={styles.companyName}>{org.name}</Text>
               {org.document ? <Text style={styles.muted}>CNPJ/CPF {org.document}</Text> : null}
