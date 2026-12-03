@@ -1,8 +1,7 @@
-"use server";
-
-import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { execute, getOrganizationId, queryOne } from "@/lib/db";
+import { getOrganizationId } from "@/lib/auth";
+import { bumpDataVersion } from "@/lib/refresh";
+import { getSupabase } from "@/lib/supabase/client";
 
 export type AdminResult = { ok: true } | { ok: false; error: string };
 
@@ -10,6 +9,15 @@ function fail(error: unknown, fallback: string): AdminResult {
   console.error(fallback, error);
   if (error instanceof Error && error.message) return { ok: false, error: error.message };
   return { ok: false, error: fallback };
+}
+
+async function countRows(table: string, column: string, value: string): Promise<number> {
+  const { count, error } = await getSupabase()
+    .from(table)
+    .select("id", { count: "exact", head: true })
+    .eq(column, value);
+  if (error) throw new Error(error.message);
+  return count ?? 0;
 }
 
 const productSchema = z.object({
@@ -29,36 +37,22 @@ export async function saveProductAction(input: z.input<typeof productSchema>): P
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
   const data = parsed.data;
   try {
-    const orgId = await getOrganizationId();
-    const values = [
-      orgId,
-      data.categoryId || null,
-      data.name,
-      data.unit,
-      data.costCents,
-      data.priceCents,
-      data.suggestedPriceCents,
-      data.description || null,
-      data.active,
-    ] as const;
-
-    if (data.id) {
-      await execute(
-        `UPDATE products SET category_id = $1, name = $2, unit = $3, cost_cents = $4, price_cents = $5,
-           suggested_price_cents = $6, description = $7, active = $8, updated_at = now()
-         WHERE id = $9 AND org_id = $10`,
-        [...values.slice(1), data.id, orgId],
-      );
-    } else {
-      await execute(
-        `INSERT INTO products (org_id, category_id, name, unit, cost_cents, price_cents, suggested_price_cents, description, active)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [...values],
-      );
-    }
-    revalidatePath("/admin/produtos");
-    revalidatePath("/admin");
-    revalidatePath("/orcamentos/novo");
+    const supabase = getSupabase();
+    const values = {
+      category_id: data.categoryId || null,
+      name: data.name,
+      unit: data.unit,
+      cost_cents: data.costCents,
+      price_cents: data.priceCents,
+      suggested_price_cents: data.suggestedPriceCents,
+      description: data.description || null,
+      active: data.active,
+    };
+    const { error } = data.id
+      ? await supabase.from("products").update({ ...values, updated_at: new Date().toISOString() }).eq("id", data.id)
+      : await supabase.from("products").insert({ ...values, org_id: await getOrganizationId() });
+    if (error) throw new Error(error.message);
+    bumpDataVersion();
     return { ok: true };
   } catch (error) {
     return fail(error, "Não foi possível salvar o produto.");
@@ -67,25 +61,15 @@ export async function saveProductAction(input: z.input<typeof productSchema>): P
 
 export async function deleteProductAction(id: string): Promise<AdminResult> {
   try {
-    const orgId = await getOrganizationId();
-    const usage = await queryOne<{ count: number }>(
-      "SELECT count(*)::int AS count FROM quote_items WHERE product_id = $1",
-      [id],
-    );
-    if (Number(usage?.count ?? 0) > 0) {
+    if ((await countRows("quote_items", "product_id", id)) > 0) {
       return {
         ok: false,
         error: "Este produto já foi usado em orçamentos. Desative-o em vez de excluir.",
       };
     }
-    const orgCheck = await queryOne<{ id: string }>(
-      "SELECT id FROM products WHERE id = $1 AND org_id = $2",
-      [id, orgId],
-    );
-    if (!orgCheck) return { ok: false, error: "Produto não encontrado." };
-    await execute("DELETE FROM products WHERE id = $1 AND org_id = $2", [id, orgId]);
-    revalidatePath("/admin/produtos");
-    revalidatePath("/admin");
+    const { error } = await getSupabase().from("products").delete().eq("id", id);
+    if (error) throw new Error(error.message);
+    bumpDataVersion();
     return { ok: true };
   } catch (error) {
     return fail(error, "Não foi possível excluir o produto.");
@@ -104,25 +88,15 @@ export async function saveCategoryAction(input: z.input<typeof categorySchema>):
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
   const data = parsed.data;
   try {
-    const orgId = await getOrganizationId();
+    const supabase = getSupabase();
     const table = data.kind === "PRODUCT" ? "product_categories" : "service_categories";
-    if (data.id) {
-      await execute(`UPDATE ${table} SET name = $1, sort_order = $2 WHERE id = $3 AND org_id = $4`, [
-        data.name,
-        data.sortOrder,
-        data.id,
-        orgId,
-      ]);
-    } else {
-      await execute(`INSERT INTO ${table} (org_id, name, sort_order) VALUES ($1,$2,$3)`, [
-        orgId,
-        data.name,
-        data.sortOrder,
-      ]);
-    }
-    revalidatePath("/admin/categorias");
-    revalidatePath("/admin/produtos");
-    revalidatePath("/admin/servicos");
+    const { error } = data.id
+      ? await supabase.from(table).update({ name: data.name, sort_order: data.sortOrder }).eq("id", data.id)
+      : await supabase
+          .from(table)
+          .insert({ org_id: await getOrganizationId(), name: data.name, sort_order: data.sortOrder });
+    if (error) throw new Error(error.message);
+    bumpDataVersion();
     return { ok: true };
   } catch (error) {
     return fail(error, "Não foi possível salvar a categoria.");
@@ -134,12 +108,10 @@ export async function deleteCategoryAction(
   kind: "PRODUCT" | "SERVICE",
 ): Promise<AdminResult> {
   try {
-    const orgId = await getOrganizationId();
     const table = kind === "PRODUCT" ? "product_categories" : "service_categories";
-    await execute(`DELETE FROM ${table} WHERE id = $1 AND org_id = $2`, [id, orgId]);
-    revalidatePath("/admin/categorias");
-    revalidatePath("/admin/produtos");
-    revalidatePath("/admin/servicos");
+    const { error } = await getSupabase().from(table).delete().eq("id", id);
+    if (error) throw new Error(error.message);
+    bumpDataVersion();
     return { ok: true };
   } catch (error) {
     return fail(error, "Não foi possível excluir a categoria.");
@@ -162,43 +134,21 @@ export async function saveServiceAction(input: z.input<typeof serviceSchema>): P
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
   const data = parsed.data;
   try {
-    const orgId = await getOrganizationId();
-    if (data.id) {
-      await execute(
-        `UPDATE services SET category_id = $1, name = $2, unit = $3, price_cents = $4,
-           estimated_minutes = $5, description = $6, active = $7, updated_at = now()
-         WHERE id = $8 AND org_id = $9`,
-        [
-          data.categoryId || null,
-          data.name,
-          data.unit,
-          data.priceCents,
-          data.estimatedMinutes ?? null,
-          data.description || null,
-          data.active,
-          data.id,
-          orgId,
-        ],
-      );
-    } else {
-      await execute(
-        `INSERT INTO services (org_id, category_id, name, unit, price_cents, estimated_minutes, description, active)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [
-          orgId,
-          data.categoryId || null,
-          data.name,
-          data.unit,
-          data.priceCents,
-          data.estimatedMinutes ?? null,
-          data.description || null,
-          data.active,
-        ],
-      );
-    }
-    revalidatePath("/admin/servicos");
-    revalidatePath("/admin");
-    revalidatePath("/orcamentos/novo");
+    const supabase = getSupabase();
+    const values = {
+      category_id: data.categoryId || null,
+      name: data.name,
+      unit: data.unit,
+      price_cents: data.priceCents,
+      estimated_minutes: data.estimatedMinutes ?? null,
+      description: data.description || null,
+      active: data.active,
+    };
+    const { error } = data.id
+      ? await supabase.from("services").update({ ...values, updated_at: new Date().toISOString() }).eq("id", data.id)
+      : await supabase.from("services").insert({ ...values, org_id: await getOrganizationId() });
+    if (error) throw new Error(error.message);
+    bumpDataVersion();
     return { ok: true };
   } catch (error) {
     return fail(error, "Não foi possível salvar o serviço.");
@@ -207,27 +157,18 @@ export async function saveServiceAction(input: z.input<typeof serviceSchema>): P
 
 export async function deleteServiceAction(id: string): Promise<AdminResult> {
   try {
-    const orgId = await getOrganizationId();
-    const usage = await queryOne<{ count: number }>(
-      "SELECT count(*)::int AS count FROM quote_items WHERE service_id = $1",
-      [id],
-    );
-    if (Number(usage?.count ?? 0) > 0) {
+    if ((await countRows("quote_items", "service_id", id)) > 0) {
       return {
         ok: false,
         error: "Este serviço já foi usado em orçamentos. Desative-o em vez de excluir.",
       };
     }
-    const templates = await queryOne<{ count: number }>(
-      "SELECT count(*)::int AS count FROM quote_templates WHERE base_service_id = $1",
-      [id],
-    );
-    if (Number(templates?.count ?? 0) > 0) {
+    if ((await countRows("quote_templates", "base_service_id", id)) > 0) {
       return { ok: false, error: "Este serviço é mão de obra base de um modelo. Troque o modelo antes." };
     }
-    await execute("DELETE FROM services WHERE id = $1 AND org_id = $2", [id, orgId]);
-    revalidatePath("/admin/servicos");
-    revalidatePath("/admin");
+    const { error } = await getSupabase().from("services").delete().eq("id", id);
+    if (error) throw new Error(error.message);
+    bumpDataVersion();
     return { ok: true };
   } catch (error) {
     return fail(error, "Não foi possível excluir o serviço.");

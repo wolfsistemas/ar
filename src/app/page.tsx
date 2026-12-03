@@ -1,12 +1,14 @@
+"use client";
+
 import Link from "next/link";
 import { ArrowRight, FileText, ReceiptText, Settings2, Snowflake, TrendingUp, Wrench } from "lucide-react";
 import { loadOrganization } from "@/lib/catalog";
 import { dashboardStats, recentQuotes } from "@/lib/quotes";
 import { formatBRL, formatDateBR, quoteNumberLabel } from "@/lib/money";
 import { StatusBadge } from "@/components/ui/card";
+import { PageError, PageLoading } from "@/components/ui/page-state";
+import { useAsync } from "@/lib/use-async";
 import { SERVICE_KIND_ICON, SERVICE_KIND_LABEL } from "@/lib/types";
-
-export const dynamic = "force-dynamic";
 
 const actions = [
   {
@@ -32,8 +34,17 @@ const actions = [
   },
 ];
 
-export default async function HomePage() {
-  const [org, stats, recent] = await Promise.all([loadOrganization(), dashboardStats(), recentQuotes(5)]);
+export default function HomePage() {
+  const { data, error, loading } = useAsync(async () => {
+    const [org, stats, recent] = await Promise.all([loadOrganization(), dashboardStats(), recentQuotes(5)]);
+    return { org, stats, recent };
+  });
+
+  if (loading && !data) return <PageLoading />;
+  if (error && !data) return <PageError message={error} />;
+  if (!data) return null;
+
+  const { org, stats, recent } = data;
 
   return (
     <div className="space-y-5">
@@ -117,7 +128,7 @@ export default async function HomePage() {
             {recent.map((quote) => (
               <li key={quote.id}>
                 <Link
-                  href={`/orcamentos/${quote.id}`}
+                  href={`/orcamentos/detalhe?id=${quote.id}`}
                   className="flex items-center gap-3 rounded-xl border border-slate-200/80 bg-white px-3 py-2.5 shadow-sm transition-colors hover:border-brand-300 hover:bg-brand-50/30"
                 >
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-base">

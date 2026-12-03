@@ -1,11 +1,20 @@
+"use client";
+
 import { listKitsAdmin, listProductsAdmin } from "@/lib/admin";
 import { AdminNav } from "@/components/admin/admin-nav";
 import { KitManager } from "@/components/admin/kit-manager";
+import { PageError, PageLoading } from "@/components/ui/page-state";
+import { useAsync } from "@/lib/use-async";
 
-export const dynamic = "force-dynamic";
+export default function KitsPage() {
+  const { data, error, loading } = useAsync(async () => {
+    const [kits, products] = await Promise.all([listKitsAdmin(), listProductsAdmin()]);
+    return { kits, products };
+  });
 
-export default async function KitsPage() {
-  const [kits, products] = await Promise.all([listKitsAdmin(), listProductsAdmin()]);
+  if (loading && !data) return <PageLoading />;
+  if (error && !data) return <PageError message={error} />;
+  if (!data) return null;
 
   return (
     <div className="space-y-4">
@@ -19,8 +28,8 @@ export default async function KitsPage() {
 
       <AdminNav current="/admin/kits" />
       <KitManager
-        kits={kits}
-        products={products.filter((product) => product.active).map((p) => ({ id: p.id, name: p.name, unit: p.unit }))}
+        kits={data.kits}
+        products={data.products.filter((product) => product.active).map((p) => ({ id: p.id, name: p.name, unit: p.unit }))}
       />
     </div>
   );

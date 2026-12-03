@@ -1,11 +1,17 @@
+"use client";
+
 import { listPaymentMethodsAdmin } from "@/lib/admin";
 import { AdminNav } from "@/components/admin/admin-nav";
 import { PaymentManager } from "@/components/admin/payment-manager";
+import { PageError, PageLoading } from "@/components/ui/page-state";
+import { useAsync } from "@/lib/use-async";
 
-export const dynamic = "force-dynamic";
+export default function PagamentosPage() {
+  const { data: methods, error, loading } = useAsync(listPaymentMethodsAdmin);
 
-export default async function PagamentosPage() {
-  const methods = await listPaymentMethodsAdmin();
+  if (loading && !methods) return <PageLoading />;
+  if (error && !methods) return <PageError message={error} />;
+  if (!methods) return null;
 
   return (
     <div className="space-y-4">

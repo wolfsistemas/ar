@@ -1,34 +1,19 @@
-import { loadTemplates, loadProducts, loadServices, loadKits, loadOrganization, loadPaymentMethods } from "@/lib/catalog";
-import { query } from "@/lib/db";
-import { getOrganizationId } from "@/lib/db";
+"use client";
+
+import { loadCustomers, loadWizardData } from "@/lib/catalog";
 import { QuoteWizard } from "@/components/quote-wizard/quote-wizard";
-import type { CustomerOption } from "@/components/quote-wizard/types";
+import { PageError, PageLoading } from "@/components/ui/page-state";
+import { useAsync } from "@/lib/use-async";
 
-export const dynamic = "force-dynamic";
+export default function NovoOrcamentoPage() {
+  const { data, error, loading } = useAsync(async () => {
+    const [catalog, customers] = await Promise.all([loadWizardData(), loadCustomers()]);
+    return { catalog, customers };
+  });
 
-export default async function NovoOrcamentoPage() {
-  const orgId = await getOrganizationId();
-  const [templates, products, services, kits, org, payments, customerRows] = await Promise.all([
-    loadTemplates(),
-    loadProducts(),
-    loadServices(),
-    loadKits(),
-    loadOrganization(),
-    loadPaymentMethods(),
-    query<CustomerOption>(
-      "SELECT id, name, phone, whatsapp, email, document, address FROM customers WHERE org_id = $1 ORDER BY name LIMIT 200",
-      [orgId],
-    ),
-  ]);
+  if (loading && !data) return <PageLoading label="Preparando o assistente…" />;
+  if (error && !data) return <PageError message={error} />;
+  if (!data) return null;
 
-  const missingPrices =
-    products.filter((product) => product.priceCents === 0).length +
-    services.filter((service) => service.priceCents === 0).length;
-
-  return (
-    <QuoteWizard
-      catalog={{ templates, products, services, kits, org, payments, missingPrices }}
-      customers={customerRows}
-    />
-  );
+  return <QuoteWizard catalog={data.catalog} customers={data.customers} />;
 }

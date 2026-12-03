@@ -1,3 +1,5 @@
+"use client";
+
 import Link from "next/link";
 import {
   ArrowRight,
@@ -13,12 +15,15 @@ import {
 import { adminOverview } from "@/lib/admin";
 import { AdminNav } from "@/components/admin/admin-nav";
 import { Badge } from "@/components/ui/card";
-import { formatBRL } from "@/lib/money";
+import { PageError, PageLoading } from "@/components/ui/page-state";
+import { useAsync } from "@/lib/use-async";
 
-export const dynamic = "force-dynamic";
+export default function AdminPage() {
+  const { data: stats, error, loading } = useAsync(adminOverview);
 
-export default async function AdminPage() {
-  const stats = await adminOverview();
+  if (loading && !stats) return <PageLoading />;
+  if (error && !stats) return <PageError message={error} />;
+  if (!stats) return null;
 
   const cards = [
     {

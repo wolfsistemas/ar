@@ -1,10 +1,12 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Snowflake, FilePlus2, FileText, Settings, Wrench, LayoutDashboard } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { logoutAction } from "@/server/actions/auth";
+import { getSupabase } from "@/lib/supabase/client";
 
 const nav = [
   { href: "/", label: "Início", icon: LayoutDashboard },
@@ -15,9 +17,58 @@ const nav = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
+  const isLogin = pathname === "/login" || pathname === "/login/";
+  const [authed, setAuthed] = useState<boolean | null>(null);
 
-  if (pathname === "/login") {
-    return <>{children}</>;
+  useEffect(() => {
+    if (isLogin) {
+      setAuthed(true);
+      return;
+    }
+    let alive = true;
+    try {
+      const supabase = getSupabase();
+      supabase.auth.getSession().then(({ data }) => {
+        if (!alive) return;
+        if (data.session) {
+          setAuthed(true);
+        } else {
+          setAuthed(false);
+          router.replace("/login");
+        }
+      });
+      const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+        if (!alive) return;
+        if (session) setAuthed(true);
+        else if (!isLogin) {
+          setAuthed(false);
+          router.replace("/login");
+        }
+      });
+      return () => {
+        alive = false;
+        data.subscription.unsubscribe();
+      };
+    } catch {
+      setAuthed(false);
+      return;
+    }
+  }, [isLogin, router]);
+
+  if (isLogin) return <>{children}</>;
+
+  if (!authed) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center text-sm text-slate-500">
+        {authed === false ? "Redirecionando para o login…" : "Carregando…"}
+      </div>
+    );
+  }
+
+  async function handleLogout() {
+    await logoutAction();
+    router.replace("/login");
   }
 
   return (
@@ -57,7 +108,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </nav>
 
           <button
-            onClick={() => logoutAction()}
+            onClick={handleLogout}
             className="hidden md:inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-[13px] font-medium text-slate-600 hover:bg-slate-100"
           >
             Sair

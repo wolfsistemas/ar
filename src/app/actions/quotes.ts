@@ -1,6 +1,3 @@
-"use server";
-
-import { revalidatePath } from "next/cache";
 import {
   createQuote,
   deleteQuote,
@@ -10,6 +7,7 @@ import {
   validateQuoteInput,
   type QuoteInput,
 } from "@/lib/quotes";
+import { bumpDataVersion } from "@/lib/refresh";
 import type { QuoteStatus } from "@/lib/types";
 
 export type ActionResult =
@@ -21,8 +19,7 @@ export async function saveQuoteAction(input: QuoteInput): Promise<ActionResult> 
     const errors = validateQuoteInput(input);
     if (errors.length) return { ok: false, error: errors[0] };
     const { id, number } = await createQuote(input);
-    revalidatePath("/");
-    revalidatePath("/orcamentos");
+    bumpDataVersion();
     return { ok: true, id, number };
   } catch (error) {
     console.error("saveQuoteAction", error);
@@ -35,9 +32,7 @@ export async function updateQuoteAction(id: string, input: QuoteInput): Promise<
     const errors = validateQuoteInput(input);
     if (errors.length) return { ok: false, error: errors[0] };
     await updateQuote(id, input);
-    revalidatePath("/");
-    revalidatePath("/orcamentos");
-    revalidatePath(`/orcamentos/${id}`);
+    bumpDataVersion();
     return { ok: true, id };
   } catch (error) {
     console.error("updateQuoteAction", error);
@@ -48,8 +43,7 @@ export async function updateQuoteAction(id: string, input: QuoteInput): Promise<
 export async function setQuoteStatusAction(id: string, status: QuoteStatus): Promise<ActionResult> {
   try {
     await updateQuoteStatus(id, status);
-    revalidatePath("/orcamentos");
-    revalidatePath(`/orcamentos/${id}`);
+    bumpDataVersion();
     return { ok: true, id };
   } catch (error) {
     console.error("setQuoteStatusAction", error);
@@ -60,7 +54,7 @@ export async function setQuoteStatusAction(id: string, status: QuoteStatus): Pro
 export async function duplicateQuoteAction(id: string): Promise<ActionResult> {
   try {
     const { id: newId, number } = await duplicateQuote(id);
-    revalidatePath("/orcamentos");
+    bumpDataVersion();
     return { ok: true, id: newId, number };
   } catch (error) {
     console.error("duplicateQuoteAction", error);
@@ -71,8 +65,7 @@ export async function duplicateQuoteAction(id: string): Promise<ActionResult> {
 export async function deleteQuoteAction(id: string): Promise<ActionResult> {
   try {
     await deleteQuote(id);
-    revalidatePath("/");
-    revalidatePath("/orcamentos");
+    bumpDataVersion();
     return { ok: true, id };
   } catch (error) {
     console.error("deleteQuoteAction", error);

@@ -1,71 +1,87 @@
 # ClimaOrça
 
-Aplicativo web (Next.js) para criação assistida de orçamentos de ar-condicionado
+Aplicativo web para criação assistida de orçamentos de ar-condicionado
 (instalação, manutenção e higienização), com assistente condicional, geração de
-PDF e painel administrativo. Valores monetários em centavos inteiros.
+PDF no navegador e painel administrativo. Valores monetários em centavos inteiros.
+
+**Rodando 100% online com GitHub + Supabase:**
+
+- App (GitHub Pages): <https://wolfsistemas.github.io/ar/>
+- Banco, autenticação e API: Supabase (Postgres + Auth + PostgREST + RLS)
 
 ## Stack
 
-- Next.js 15 + React 19 + TypeScript 6 + Tailwind 4
-- Banco: PGlite (PostgreSQL em WASM, local) — esquema compatível com Supabase
-- PDF: `@react-pdf/renderer`
+- Next.js 16 (export estático) + React 19 + TypeScript + Tailwind 4
+- `@supabase/supabase-js` para Auth e dados (PostgREST)
+- Segurança dos dados: Row Level Security por organização (`org_members`)
+- PDF: `@react-pdf/renderer` gerado no navegador
 - Validação: Zod
 
 ## Como rodar
 
 ```bash
 npm install
-npm run dev        # http://localhost:3050
+cp .env.example .env.local   # preencha NEXT_PUBLIC_SUPABASE_URL e NEXT_PUBLIC_SUPABASE_ANON_KEY
+npm run dev                  # http://localhost:3050
 ```
 
-Outros comandos:
-
 ```bash
-npm run build      # build de produção
-npm run start      # servidor de produção na porta 3050
-npm run lint       # tsc --noEmit
-npm run db:reset   # apaga o banco local (.data/pgdata)
-npm run db:prices  # reaplica db/prices.json ao banco existente
+npm run build   # gera ./out (site estático)
+npm run lint    # tsc --noEmit
 ```
 
 ## Autenticação e multitenant
 
-- Login via `/login` com verificação no banco (senha com scrypt).
-- No primeiro acesso, o formulário cria a conta administradora e a organização.
-- Sessão em cookie httpOnly (7 dias). Logout em `Sair`.
-- Dados são isolados por `org_id` (multitenant). Políticas RLS no Supabase
-  filtram por `app.current_org_id`.
-- Middleware redireciona rotas protegidas para `/login`.
+- Login/cadastro em `/login` usando **Supabase Auth** (e-mail + senha).
+  A confirmação de e-mail está desativada no projeto para entrar direto.
+- `bootstrap_org()` vincula o usuário a uma organização:
+  - o **primeiro** usuário assume a empresa já cadastrada (catálogo pronto);
+  - cada novo usuário recebe uma organização própria com o **catálogo padrão clonado**.
+- Todas as tabelas têm `org_id`; as políticas RLS liberam apenas linhas da
+  organização do usuário logado (`app_org_id()` → `auth.uid()`).
+  O `org_id` de escrita também é validado pelo `WITH CHECK` — não dá para gravar
+  em outra empresa nem lendo o `anon key` (o papel `anon` não tem acesso).
+- O app é estático: a checagem de sessão acontece no navegador (AppShell) e a
+  autorização real é feita pelo Supabase em cada requisição.
 
 ## Banco de dados
 
-O esquema está em `db/001_schema.sql`. O seed inicial (configuração, produtos,
-serviços, perguntas condicionais, kits, métodos de pagamento) roda
-automaticamente na primeira execução, lendo os preços de `db/prices.json`.
+1. `db/001_schema.sql` — esquema base (catálogo, perguntas, orçamentos).
+2. `db/002_auth_multitenant.sql` — versão antiga de login/sessão (mantida só como histórico).
+3. `db/003_supabase_auth.sql` — **obrigatória**: `org_members`, RLS por usuário,
+   `bootstrap_org`, `clone_catalog`, `next_quote_number` e grants.
+4. `db/prices.json` — tabela de referência de preços de mercado.
 
-Dados locais ficam em `.data/pgdata` (ignorado pelo git). Para migrar ao
-Supabase, aplique `db/001_schema.sql` e o dump de configuração ao projeto
-Supabase; a URL do projeto e as credenciais ficam fora do repositório
-(arquivo `.env`/cofre de segredos).
+Para um projeto Supabase novo, rode `001` e depois `003` no SQL Editor e habilite
+`Authentication → Providers → Email` (com confirmação automática).
+
+## Deploy (GitHub Pages)
+
+O workflow `.github/workflows/deploy.yml` publica o export estático a cada push
+na `main`. Ele usa as variáveis de repositório `SUPABASE_URL` e
+`SUPABASE_ANON_KEY` (Settings → Secrets and variables → Actions → Variables).
+
+Configuração do Pages: Settings → Pages → Source = **GitHub Actions**.
+O build usa `NEXT_PUBLIC_BASE_PATH=/ar` porque o site fica em
+`https://wolfsistemas.github.io/ar/`.
 
 ## Estrutura
 
 ```
 src/
-  app/            # rotas (dashboard, orçamentos, admin, PDF)
-  components/     # UI (admin, quotes, layout)
-  lib/            # db, engine, catalog, quotes, admin, money, types
-  server/actions/ # Server Actions (Zod)
+  app/            # rotas (dashboard, orçamentos, admin, login, PDF)
+  components/     # UI (admin, quotes, wizard, layout)
+  lib/            # supabase/client, auth, catalog, quotes, admin, engine, money, types
+  server/actions/ # ações do cliente (Zod) chamadas pela UI
 db/
   001_schema.sql
-  prices.json
-scripts/
-  reset-db.mjs
-  apply-prices.mjs
+  003_supabase_auth.sql
 ```
 
 ## Observações
 
-- Sem autenticação nesta versão (uso local). Não publicar como está.
+- Rotas de orçamento são estáticas com query string:
+  `/orcamentos/detalhe?id=...` e `/orcamentos/pdf?id=...`.
 - Preços em `db/prices.json` são médias de mercado (2026) e devem ser
-  ajustados manualmente no painel administrativo.
+  ajustados no painel administrativo.
+- A `service_role key` nunca vai para o site; só a `anon key` (pública) é usada.

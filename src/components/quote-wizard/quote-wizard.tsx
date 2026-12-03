@@ -282,7 +282,7 @@ export function QuoteWizard({
         setError(result.error);
         return;
       }
-      router.push(`/orcamentos/${result.id}`);
+      router.push(`/orcamentos/detalhe?id=${result.id}`);
     });
   }
 

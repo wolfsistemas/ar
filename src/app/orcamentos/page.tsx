@@ -1,13 +1,17 @@
+"use client";
+
+import { Suspense, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { FileText, Search } from "lucide-react";
 import { listQuotes } from "@/lib/quotes";
 import { formatBRL, formatDateBR, quoteNumberLabel } from "@/lib/money";
 import { StatusBadge } from "@/components/ui/card";
+import { PageError, PageLoading } from "@/components/ui/page-state";
 import { QuoteRowActions } from "@/components/quotes/quote-row-actions";
 import { SERVICE_KIND_ICON } from "@/lib/types";
+import { useAsync } from "@/lib/use-async";
 import { cn } from "@/lib/cn";
-
-export const dynamic = "force-dynamic";
 
 const statusFilters = [
   { value: "ALL", label: "Todos" },
@@ -20,15 +24,31 @@ const statusFilters = [
   { value: "CANCELED", label: "Cancelado" },
 ];
 
-export default async function OrcamentosPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ q?: string; status?: string }>;
-}) {
-  const params = await searchParams;
-  const status = params.status ?? "ALL";
-  const search = params.q ?? "";
-  const quotes = await listQuotes({ search, status });
+function SERVICE_KIND_LABEL_FALLBACK(kind: "INSTALLATION" | "MAINTENANCE" | "CLEANING") {
+  return kind === "INSTALLATION" ? "Instalação" : kind === "MAINTENANCE" ? "Manutenção" : "Higienização";
+}
+
+function QuotesList() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const status = searchParams.get("status") ?? "ALL";
+  const search = searchParams.get("q") ?? "";
+  const [term, setTerm] = useState(search);
+
+  const { data: quotes, error, loading, reload } = useAsync(() => listQuotes({ search, status }));
+
+  function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const params = new URLSearchParams();
+    params.set("status", status);
+    if (term.trim()) params.set("q", term.trim());
+    router.push(`/orcamentos?${params.toString()}`);
+  }
+
+  if (!quotes && loading) return <PageLoading />;
+  if (error && !quotes) return <PageError message={error} />;
+
+  const rows = quotes ?? [];
 
   return (
     <div className="space-y-4">
@@ -37,7 +57,7 @@ export default async function OrcamentosPage({
           <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-brand-600">Histórico</p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-ink-900">Meus orçamentos</h1>
           <p className="mt-1 text-sm text-slate-500">
-            {quotes.length} orçamento(s) {search ? `para “${search}”` : "no total"}.
+            {rows.length} orçamento(s) {search ? `para “${search}”` : "no total"}.
           </p>
         </div>
         <Link
@@ -48,13 +68,12 @@ export default async function OrcamentosPage({
         </Link>
       </div>
 
-      <form className="flex flex-col gap-2 sm:flex-row" action="/orcamentos">
-        <input type="hidden" name="status" value={status} />
+      <form className="flex flex-col gap-2 sm:flex-row" onSubmit={submit}>
         <div className="relative flex-1">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
-            name="q"
-            defaultValue={search}
+            value={term}
+            onChange={(event) => setTerm(event.target.value)}
             placeholder="Buscar por número, cliente ou título…"
             className="h-11 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-sm focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-100"
           />
@@ -65,16 +84,26 @@ export default async function OrcamentosPage({
         >
           Buscar
         </button>
+        <button
+          type="button"
+          onClick={reload}
+          className="h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-500 hover:bg-slate-50"
+          aria-label="Atualizar lista"
+        >
+          ⟳
+        </button>
       </form>
 
       <div className="flex gap-1.5 overflow-x-auto pb-1">
         {statusFilters.map((filter) => {
           const active = status === filter.value;
-          const href = `/orcamentos?status=${filter.value}${search ? `&q=${encodeURIComponent(search)}` : ""}`;
+          const params = new URLSearchParams();
+          params.set("status", filter.value);
+          if (search) params.set("q", search);
           return (
             <Link
               key={filter.value}
-              href={href}
+              href={`/orcamentos?${params.toString()}`}
               className={cn(
                 "shrink-0 rounded-full px-3 py-1.5 text-[12px] font-semibold transition-colors",
                 active ? "bg-brand-700 text-white" : "bg-white text-slate-600 ring-1 ring-inset ring-slate-200 hover:bg-slate-50",
@@ -86,7 +115,7 @@ export default async function OrcamentosPage({
         })}
       </div>
 
-      {quotes.length === 0 ? (
+      {rows.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-200 bg-white/70 px-4 py-12 text-center">
           <FileText className="mx-auto mb-2 text-slate-300" size={26} />
           <p className="text-sm font-semibold text-ink-800">Nenhum orçamento encontrado</p>
@@ -111,10 +140,10 @@ export default async function OrcamentosPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {quotes.map((quote) => (
+                {rows.map((quote) => (
                   <tr key={quote.id} className="hover:bg-brand-50/30">
                     <td className="px-4 py-3 font-semibold tabular text-slate-600">
-                      <Link href={`/orcamentos/${quote.id}`} className="hover:text-brand-700">
+                      <Link href={`/orcamentos/detalhe?id=${quote.id}`} className="hover:text-brand-700">
                         {quoteNumberLabel(quote.number)}
                       </Link>
                     </td>
@@ -145,10 +174,10 @@ export default async function OrcamentosPage({
 
           {/* Mobile */}
           <ul className="space-y-2 md:hidden">
-            {quotes.map((quote) => (
+            {rows.map((quote) => (
               <li key={quote.id} className="rounded-2xl border border-slate-200/80 bg-white p-3 shadow-sm">
                 <div className="flex items-start justify-between gap-2">
-                  <Link href={`/orcamentos/${quote.id}`} className="min-w-0 flex-1">
+                  <Link href={`/orcamentos/detalhe?id=${quote.id}`} className="min-w-0 flex-1">
                     <span className="flex items-center gap-2">
                       <span className="text-[12px] font-semibold tabular text-slate-500">
                         {quoteNumberLabel(quote.number)}
@@ -177,6 +206,10 @@ export default async function OrcamentosPage({
   );
 }
 
-function SERVICE_KIND_LABEL_FALLBACK(kind: "INSTALLATION" | "MAINTENANCE" | "CLEANING") {
-  return kind === "INSTALLATION" ? "Instalação" : kind === "MAINTENANCE" ? "Manutenção" : "Higienização";
+export default function OrcamentosPage() {
+  return (
+    <Suspense fallback={<PageLoading />}>
+      <QuotesList />
+    </Suspense>
+  );
 }

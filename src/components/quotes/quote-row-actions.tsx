@@ -27,14 +27,14 @@ export function QuoteRowActions({ id, number }: { id: string; number: number }) 
           <div className="fixed inset-0 z-20" onClick={() => setOpen(false)} aria-hidden />
           <div className="absolute right-0 z-30 mt-1 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-[13px] shadow-xl">
             <Link
-              href={`/orcamentos/${id}`}
+              href={`/orcamentos/detalhe?id=${id}`}
               onClick={() => setOpen(false)}
               className="flex items-center gap-2 px-3 py-2 text-ink-700 hover:bg-slate-50"
             >
               <Eye size={14} /> Abrir
             </Link>
             <Link
-              href={`/orcamentos/${id}/pdf`}
+              href={`/orcamentos/pdf?id=${id}`}
               target="_blank"
               onClick={() => setOpen(false)}
               className="flex items-center gap-2 px-3 py-2 text-ink-700 hover:bg-slate-50"
@@ -42,7 +42,7 @@ export function QuoteRowActions({ id, number }: { id: string; number: number }) 
               <Eye size={14} /> Ver PDF
             </Link>
             <a
-              href={`/orcamentos/${id}/pdf?download=1`}
+              href={`/orcamentos/pdf?id=${id}&download=1`}
               onClick={() => setOpen(false)}
               className="flex items-center gap-2 px-3 py-2 text-ink-700 hover:bg-slate-50"
             >
@@ -55,7 +55,7 @@ export function QuoteRowActions({ id, number }: { id: string; number: number }) 
                 setOpen(false);
                 startTransition(async () => {
                   const result = await duplicateQuoteAction(id);
-                  if (result.ok) router.push(`/orcamentos/${result.id}`);
+                  if (result.ok) router.push(`/orcamentos/detalhe?id=${result.id}`);
                 });
               }}
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-ink-700 hover:bg-slate-50 disabled:opacity-50"

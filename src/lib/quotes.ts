@@ -1,5 +1,6 @@
-import { execute, getOrganizationId, query, queryOne, transaction } from "./db";
-import { computeTotals, indexCatalog } from "./engine";
+import { getOrganizationId } from "./auth";
+import { getSupabase } from "./supabase/client";
+import { computeTotals } from "./engine";
 import { discountCentsFor, itemTotalCents } from "./money";
 import type { Answers, DraftItem, ItemKind, QuoteStatus, QuoteTotals, ServiceKind } from "./types";
 
@@ -143,205 +144,161 @@ export function validateQuoteInput(input: QuoteInput): string[] {
 }
 
 async function nextNumber(): Promise<number> {
-  const row = await queryOne<{ n: string }>("SELECT nextval('quote_number_seq') AS n");
-  return Number(row?.n ?? 1);
+  const { data, error } = await getSupabase().rpc("next_quote_number");
+  if (error) throw new Error(error.message);
+  return Number(data ?? 1);
 }
 
-async function upsertCustomer(
-  tx: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> },
-  orgId: string,
-  customer: CustomerInput | null,
-): Promise<string | null> {
+function customerValues(customer: CustomerInput) {
+  return {
+    name: customer.name.trim(),
+    phone: customer.phone || null,
+    whatsapp: customer.whatsapp || null,
+    email: customer.email || null,
+    document: customer.document || null,
+    address: customer.address || null,
+  };
+}
+
+async function upsertCustomer(orgId: string, customer: CustomerInput | null): Promise<string | null> {
   if (!customer || !customer.name.trim()) return null;
+  const supabase = getSupabase();
   if (customer.id) {
-    await tx.query(
-      `UPDATE customers SET name = $1, phone = $2, whatsapp = $3, email = $4, document = $5, address = $6
-        WHERE id = $7 AND org_id = $8`,
-      [
-        customer.name.trim(),
-        customer.phone || null,
-        customer.whatsapp || null,
-        customer.email || null,
-        customer.document || null,
-        customer.address || null,
-        customer.id,
-        orgId,
-      ],
-    );
+    const { error } = await supabase.from("customers").update(customerValues(customer)).eq("id", customer.id);
+    if (error) throw new Error(error.message);
     return customer.id;
   }
-  const res = (await tx.query(
-    `INSERT INTO customers (org_id, name, phone, whatsapp, email, document, address)
-     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-    [
-      orgId,
-      customer.name.trim(),
-      customer.phone || null,
-      customer.whatsapp || null,
-      customer.email || null,
-      customer.document || null,
-      customer.address || null,
-    ],
-  )) as { rows: { id: string }[] };
-  return res.rows[0]?.id ?? null;
+  const { data, error } = await supabase
+    .from("customers")
+    .insert({ org_id: orgId, ...customerValues(customer) })
+    .select("id")
+    .single();
+  if (error) throw new Error(error.message);
+  return (data as { id: string }).id;
+}
+
+function quoteValues(orgId: string, input: QuoteInput, totals: ReturnType<typeof computeTotals>, customerId: string | null) {
+  return {
+    org_id: orgId,
+    status: "DRAFT" as const,
+    service_kind: input.serviceKind,
+    template_id: input.templateId,
+    title: input.title.trim(),
+    description: input.description || null,
+    customer_id: customerId,
+    answers: input.answers ?? {},
+    subtotal_services_cents: totals.subtotalServicesCents,
+    subtotal_products_cents: totals.subtotalProductsCents,
+    subtotal_cents: totals.subtotalCents,
+    discount_mode: input.discountMode,
+    discount_value: String(input.discountValue ?? 0),
+    discount_cents: totals.discountCents,
+    surcharge_cents: totals.surchargeCents,
+    total_cents: totals.totalCents,
+    payment_method_id: input.paymentMethodId || null,
+    payment_notes: input.paymentNotes || null,
+    validity_days: input.validityDays || 10,
+    execution_days: input.executionDays || null,
+    warranty_text: input.warrantyText || null,
+    terms_text: input.termsText || null,
+    notes: input.notes || null,
+  };
+}
+
+function itemRows(orgId: string, quoteId: string, items: DraftItem[]) {
+  return items.map((item, index) => ({
+    org_id: orgId,
+    quote_id: quoteId,
+    kind: item.kind,
+    product_id: item.productId,
+    service_id: item.serviceId,
+    description: item.description,
+    detail: item.detail,
+    unit: item.unit,
+    quantity: item.quantity,
+    unit_price_cents: item.unitPriceCents,
+    total_cents: itemTotalCents(item.quantity, item.unitPriceCents),
+    manual_price: item.manualPrice,
+    manual_item: item.manualItem,
+    sort_order: index,
+  }));
+}
+
+async function replaceItems(orgId: string, quoteId: string, items: DraftItem[]) {
+  const supabase = getSupabase();
+  const { error: deleteError } = await supabase.from("quote_items").delete().eq("quote_id", quoteId);
+  if (deleteError) throw new Error(deleteError.message);
+  const { error } = await supabase.from("quote_items").insert(itemRows(orgId, quoteId, items));
+  if (error) throw new Error(error.message);
 }
 
 export async function createQuote(input: QuoteInput): Promise<{ id: string; number: number }> {
   const errors = validateQuoteInput(input);
   if (errors.length) throw new Error(errors.join(" "));
+  const supabase = getSupabase();
   const orgId = await getOrganizationId();
   const items = input.items.map(asDraftItem);
   const totals = computeTotals(items, input.discountMode, input.discountValue, input.surchargeCents);
   const number = await nextNumber();
+  const customerId = await upsertCustomer(orgId, input.customer);
 
-  return transaction(async (tx) => {
-    const customerId = await upsertCustomer(tx as never, orgId, input.customer);
-    const res = (await tx.query(
-      `INSERT INTO quotes (
-        org_id, number, status, service_kind, template_id, title, description, customer_id, answers,
-        subtotal_services_cents, subtotal_products_cents, subtotal_cents,
-        discount_mode, discount_value, discount_cents, surcharge_cents, total_cents,
-        payment_method_id, payment_notes, validity_days, execution_days, warranty_text, terms_text, notes
-      ) VALUES ($1,$2,'DRAFT',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
-      RETURNING id`,
-      [
-        orgId,
-        number,
-        input.serviceKind,
-        input.templateId,
-        input.title.trim(),
-        input.description || null,
-        customerId,
-        JSON.stringify(input.answers ?? {}),
-        totals.subtotalServicesCents,
-        totals.subtotalProductsCents,
-        totals.subtotalCents,
-        input.discountMode,
-        String(input.discountValue ?? 0),
-        totals.discountCents,
-        totals.surchargeCents,
-        totals.totalCents,
-        input.paymentMethodId || null,
-        input.paymentNotes || null,
-        input.validityDays || 10,
-        input.executionDays || null,
-        input.warrantyText || null,
-        input.termsText || null,
-        input.notes || null,
-      ],
-    )) as unknown as { rows: { id: string }[] };
-    const id = res.rows[0].id;
-    await insertItems(tx as never, orgId, id, items);
-    return { id, number };
-  });
-}
+  const { data, error } = await supabase
+    .from("quotes")
+    .insert({ ...quoteValues(orgId, input, totals, customerId), number })
+    .select("id")
+    .single();
+  if (error) throw new Error(error.message);
+  const id = (data as { id: string }).id;
 
-async function insertItems(
-  tx: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> },
-  orgId: string,
-  quoteId: string,
-  items: DraftItem[],
-) {
-  let order = 0;
-  for (const item of items) {
-    const total = itemTotalCents(item.quantity, item.unitPriceCents);
-    await tx.query(
-      `INSERT INTO quote_items (org_id, quote_id, kind, product_id, service_id, description, detail, unit,
-        quantity, unit_price_cents, total_cents, manual_price, manual_item, sort_order)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-      [
-        orgId,
-        quoteId,
-        item.kind,
-        item.productId,
-        item.serviceId,
-        item.description,
-        item.detail,
-        item.unit,
-        String(item.quantity),
-        item.unitPriceCents,
-        total,
-        item.manualPrice,
-        item.manualItem,
-        order++,
-      ],
-    );
+  const { error: itemsError } = await supabase.from("quote_items").insert(itemRows(orgId, id, items));
+  if (itemsError) {
+    await supabase.from("quotes").delete().eq("id", id);
+    throw new Error(itemsError.message);
   }
+  return { id, number };
 }
 
 export async function updateQuote(id: string, input: QuoteInput): Promise<void> {
   const errors = validateQuoteInput(input);
   if (errors.length) throw new Error(errors.join(" "));
+  const supabase = getSupabase();
   const orgId = await getOrganizationId();
   const items = input.items.map(asDraftItem);
   const totals = computeTotals(items, input.discountMode, input.discountValue, input.surchargeCents);
+  const customerId = await upsertCustomer(orgId, input.customer);
 
-  await transaction(async (tx) => {
-    const customerId = await upsertCustomer(tx as never, orgId, input.customer);
-    await tx.query(
-      `UPDATE quotes SET
-        service_kind = $1, template_id = $2, title = $3, description = $4, customer_id = $5, answers = $6,
-        subtotal_services_cents = $7, subtotal_products_cents = $8, subtotal_cents = $9,
-        discount_mode = $10, discount_value = $11, discount_cents = $12, surcharge_cents = $13, total_cents = $14,
-        payment_method_id = $15, payment_notes = $16, validity_days = $17, execution_days = $18,
-        warranty_text = $19, terms_text = $20, notes = $21, updated_at = now()
-       WHERE id = $22 AND org_id = $23`,
-      [
-        input.serviceKind,
-        input.templateId,
-        input.title.trim(),
-        input.description || null,
-        customerId,
-        JSON.stringify(input.answers ?? {}),
-        totals.subtotalServicesCents,
-        totals.subtotalProductsCents,
-        totals.subtotalCents,
-        input.discountMode,
-        String(input.discountValue ?? 0),
-        totals.discountCents,
-        totals.surchargeCents,
-        totals.totalCents,
-        input.paymentMethodId || null,
-        input.paymentNotes || null,
-        input.validityDays || 10,
-        input.executionDays || null,
-        input.warrantyText || null,
-        input.termsText || null,
-        input.notes || null,
-        id,
-        orgId,
-      ],
-    );
-    await tx.query("DELETE FROM quote_items WHERE quote_id = $1", [id]);
-    await insertItems(tx as never, orgId, id, items);
-  });
+  const { error } = await supabase
+    .from("quotes")
+    .update({ ...quoteValues(orgId, input, totals, customerId), updated_at: new Date().toISOString() })
+    .eq("id", id);
+  if (error) throw new Error(error.message);
+
+  await replaceItems(orgId, id, items);
 }
 
 export async function getQuote(id: string) {
-  const orgId = await getOrganizationId();
-  const quote = await queryOne<QuoteRow>("SELECT * FROM quotes WHERE id = $1 AND org_id = $2", [id, orgId]);
+  const supabase = getSupabase();
+  const { data: quote, error } = await supabase.from("quotes").select("*").eq("id", id).maybeSingle();
+  if (error) throw new Error(error.message);
   if (!quote) return null;
-  const items = await query<QuoteItemRow>(
-    "SELECT * FROM quote_items WHERE quote_id = $1 ORDER BY sort_order",
-    [id],
-  );
-  const customer = quote.customer_id
-    ? await queryOne<QuoteCustomerRow>("SELECT * FROM customers WHERE id = $1", [quote.customer_id])
-    : null;
-  const template = quote.template_id
-    ? await queryOne<{
-        id: string;
-        service_kind: string;
-        equipment_type: string;
-        capacity_btu: number | null;
-        name: string;
-        subtitle: string | null;
-        description_template: string | null;
-        base_service_id: string | null;
-        pipe_kit_id: string | null;
-      }>("SELECT * FROM quote_templates WHERE id = $1", [quote.template_id])
-    : null;
-  return { quote, items, customer, template };
+
+  const [itemsRes, customerRes, templateRes] = await Promise.all([
+    supabase.from("quote_items").select("*").eq("quote_id", id).order("sort_order"),
+    (quote as any).customer_id
+      ? supabase.from("customers").select("*").eq("id", (quote as any).customer_id).maybeSingle()
+      : Promise.resolve({ data: null, error: null } as any),
+    (quote as any).template_id
+      ? supabase.from("quote_templates").select("*").eq("id", (quote as any).template_id).maybeSingle()
+      : Promise.resolve({ data: null, error: null } as any),
+  ]);
+  if (itemsRes.error) throw new Error(itemsRes.error.message);
+
+  return {
+    quote: quote as unknown as QuoteRow,
+    items: (itemsRes.data ?? []) as QuoteItemRow[],
+    customer: (customerRes.data ?? null) as QuoteCustomerRow | null,
+    template: (templateRes.data ?? null) as any,
+  };
 }
 
 export interface QuoteListRow {
@@ -357,30 +314,41 @@ export interface QuoteListRow {
 }
 
 export async function listQuotes(options: { search?: string; status?: string; limit?: number } = {}) {
-  const orgId = await getOrganizationId();
-  const params: unknown[] = [orgId];
-  let where = "WHERE q.org_id = $1";
-  if (options.status && options.status !== "ALL") {
-    params.push(options.status);
-    where += ` AND q.status = $${params.length}`;
+  const supabase = getSupabase();
+  let request = supabase
+    .from("quotes")
+    .select(
+      "id, number, status, title, service_kind, total_cents, created_at, customer:customers(name), payment:payment_methods(name)",
+    )
+    .order("created_at", { ascending: false })
+    .limit(options.limit ?? 100);
+  if (options.status && options.status !== "ALL") request = request.eq("status", options.status);
+
+  const { data, error } = await request;
+  if (error) throw new Error(error.message);
+
+  let rows: QuoteListRow[] = ((data ?? []) as any[]).map((row) => ({
+    id: row.id,
+    number: Number(row.number),
+    status: row.status,
+    title: row.title,
+    service_kind: row.service_kind,
+    total_cents: Number(row.total_cents),
+    created_at: row.created_at,
+    customer_name: row.customer?.name ?? null,
+    payment_name: row.payment?.name ?? null,
+  }));
+
+  const search = options.search?.trim().toLowerCase();
+  if (search) {
+    rows = rows.filter(
+      (row) =>
+        row.customer_name?.toLowerCase().includes(search) ||
+        row.title.toLowerCase().includes(search) ||
+        String(row.number).includes(search),
+    );
   }
-  if (options.search?.trim()) {
-    params.push(`%${options.search.trim()}%`);
-    where += ` AND (c.name ILIKE $${params.length} OR q.title ILIKE $${params.length} OR CAST(q.number AS text) ILIKE $${params.length})`;
-  }
-  const limit = options.limit ?? 100;
-  params.push(limit);
-  return query<QuoteListRow>(
-    `SELECT q.id, q.number, q.status, q.title, q.service_kind, q.total_cents, q.created_at,
-            c.name AS customer_name, p.name AS payment_name
-       FROM quotes q
-       LEFT JOIN customers c ON c.id = q.customer_id
-       LEFT JOIN payment_methods p ON p.id = q.payment_method_id
-       ${where}
-      ORDER BY q.created_at DESC
-      LIMIT $${params.length}`,
-    params,
-  );
+  return rows;
 }
 
 export async function recentQuotes(limit = 4): Promise<QuoteListRow[]> {
@@ -388,114 +356,113 @@ export async function recentQuotes(limit = 4): Promise<QuoteListRow[]> {
 }
 
 export async function updateQuoteStatus(id: string, status: QuoteStatus): Promise<void> {
-  const orgId = await getOrganizationId();
-  await execute(
-    `UPDATE quotes SET status = $1, updated_at = now(),
-       sent_at = CASE WHEN $1 = 'SENT' AND sent_at IS NULL THEN now() ELSE sent_at END,
-       approved_at = CASE WHEN $1 = 'APPROVED' THEN now() ELSE approved_at END
-     WHERE id = $2 AND org_id = $3`,
-    [status, id, orgId],
-  );
+  const supabase = getSupabase();
+  const { data: current } = await supabase
+    .from("quotes")
+    .select("sent_at, approved_at")
+    .eq("id", id)
+    .maybeSingle();
+
+  const now = new Date().toISOString();
+  const patch: Record<string, unknown> = { status, updated_at: now };
+  if (status === "SENT" && !(current as any)?.sent_at) patch.sent_at = now;
+  if (status === "APPROVED") patch.approved_at = now;
+
+  const { error } = await supabase.from("quotes").update(patch).eq("id", id);
+  if (error) throw new Error(error.message);
 }
 
 export async function deleteQuote(id: string): Promise<void> {
-  const orgId = await getOrganizationId();
-  await execute("DELETE FROM quotes WHERE id = $1 AND org_id = $2", [id, orgId]);
+  const { error } = await getSupabase().from("quotes").delete().eq("id", id);
+  if (error) throw new Error(error.message);
 }
 
 export async function duplicateQuote(id: string): Promise<{ id: string; number: number }> {
   const detail = await getQuote(id);
   if (!detail) throw new Error("Orçamento não encontrado");
+  const supabase = getSupabase();
   const orgId = await getOrganizationId();
   const { quote, items, customer } = detail;
   const number = await nextNumber();
-  return transaction(async (tx) => {
-    const res = (await tx.query(
-      `INSERT INTO quotes (
-        org_id, number, status, service_kind, template_id, title, description, customer_id, answers,
-        subtotal_services_cents, subtotal_products_cents, subtotal_cents,
-        discount_mode, discount_value, discount_cents, surcharge_cents, total_cents,
-        payment_method_id, payment_notes, validity_days, execution_days, warranty_text, terms_text, notes
-      ) VALUES ($1,$2,'DRAFT',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
-      RETURNING id`,
-      [
-        orgId,
-        number,
-        quote.service_kind,
-        quote.template_id,
-        `${quote.title} (cópia)`,
-        quote.description,
-        customer?.id ?? null,
-        JSON.stringify(quote.answers ?? {}),
-        quote.subtotal_services_cents,
-        quote.subtotal_products_cents,
-        quote.subtotal_cents,
-        quote.discount_mode,
-        quote.discount_value,
-        quote.discount_cents,
-        quote.surcharge_cents,
-        quote.total_cents,
-        quote.payment_method_id,
-        quote.payment_notes,
-        quote.validity_days,
-        quote.execution_days,
-        quote.warranty_text,
-        quote.terms_text,
-        quote.notes,
-      ],
-    )) as unknown as { rows: { id: string }[] };
-    const newId = res.rows[0].id;
-    let order = 0;
-    for (const item of items) {
-      await tx.query(
-        `INSERT INTO quote_items (org_id, quote_id, kind, product_id, service_id, description, detail, unit,
-          quantity, unit_price_cents, total_cents, manual_price, manual_item, sort_order)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-        [
-          orgId,
-          newId,
-          item.kind,
-          item.product_id,
-          item.service_id,
-          item.description,
-          item.detail,
-          item.unit,
-          item.quantity,
-          item.unit_price_cents,
-          item.total_cents,
-          item.manual_price,
-          item.manual_item,
-          order++,
-        ],
-      );
+
+  const { data, error } = await supabase
+    .from("quotes")
+    .insert({
+      org_id: orgId,
+      number,
+      status: "DRAFT",
+      service_kind: quote.service_kind,
+      template_id: quote.template_id,
+      title: `${quote.title} (cópia)`,
+      description: quote.description,
+      customer_id: customer?.id ?? null,
+      answers: quote.answers ?? {},
+      subtotal_services_cents: quote.subtotal_services_cents,
+      subtotal_products_cents: quote.subtotal_products_cents,
+      subtotal_cents: quote.subtotal_cents,
+      discount_mode: quote.discount_mode,
+      discount_value: quote.discount_value,
+      discount_cents: quote.discount_cents,
+      surcharge_cents: quote.surcharge_cents,
+      total_cents: quote.total_cents,
+      payment_method_id: quote.payment_method_id,
+      payment_notes: quote.payment_notes,
+      validity_days: quote.validity_days,
+      execution_days: quote.execution_days,
+      warranty_text: quote.warranty_text,
+      terms_text: quote.terms_text,
+      notes: quote.notes,
+    })
+    .select("id")
+    .single();
+  if (error) throw new Error(error.message);
+  const newId = (data as { id: string }).id;
+
+  if (items.length) {
+    const { error: itemsError } = await supabase.from("quote_items").insert(
+      items.map((item, index) => ({
+        org_id: orgId,
+        quote_id: newId,
+        kind: item.kind,
+        product_id: item.product_id,
+        service_id: item.service_id,
+        description: item.description,
+        detail: item.detail,
+        unit: item.unit,
+        quantity: item.quantity,
+        unit_price_cents: item.unit_price_cents,
+        total_cents: item.total_cents,
+        manual_price: item.manual_price,
+        manual_item: item.manual_item,
+        sort_order: index,
+      })),
+    );
+    if (itemsError) {
+      await supabase.from("quotes").delete().eq("id", newId);
+      throw new Error(itemsError.message);
     }
-    return { id: newId, number };
-  });
+  }
+  return { id: newId, number };
 }
 
 export async function dashboardStats() {
-  const orgId = await getOrganizationId();
-  const row = await queryOne<{
-    total: number;
-    approved: number;
-    draft: number;
-    approved_cents: string;
-    month_count: number;
-  }>(
-    `SELECT count(*)::int AS total,
-            count(*) FILTER (WHERE status = 'APPROVED')::int AS approved,
-            count(*) FILTER (WHERE status = 'DRAFT')::int AS draft,
-            coalesce(sum(total_cents) FILTER (WHERE status = 'APPROVED'), 0) AS approved_cents,
-            count(*) FILTER (WHERE created_at >= date_trunc('month', now()))::int AS month_count
-       FROM quotes WHERE org_id = $1`,
-    [orgId],
-  );
+  const supabase = getSupabase();
+  const { data, error } = await supabase.from("quotes").select("status, total_cents, created_at");
+  if (error) throw new Error(error.message);
+
+  const rows = (data ?? []) as { status: string; total_cents: number; created_at: string }[];
+  const monthStart = new Date();
+  monthStart.setDate(1);
+  monthStart.setHours(0, 0, 0, 0);
+
   return {
-    total: Number(row?.total ?? 0),
-    approved: Number(row?.approved ?? 0),
-    draft: Number(row?.draft ?? 0),
-    approvedCents: Number(row?.approved_cents ?? 0),
-    monthCount: Number(row?.month_count ?? 0),
+    total: rows.length,
+    approved: rows.filter((row) => row.status === "APPROVED").length,
+    draft: rows.filter((row) => row.status === "DRAFT").length,
+    approvedCents: rows
+      .filter((row) => row.status === "APPROVED")
+      .reduce((sum, row) => sum + Number(row.total_cents ?? 0), 0),
+    monthCount: rows.filter((row) => new Date(row.created_at) >= monthStart).length,
   };
 }
 
@@ -534,6 +501,3 @@ export function rebuildItemsFromRow(items: QuoteItemRow[]): DraftItem[] {
     manualItem: i.manual_item,
   }));
 }
-
-// Mantém o catálogo indexado tipado (evita import circular em consumidores).
-export type CatalogIndex = ReturnType<typeof indexCatalog>;

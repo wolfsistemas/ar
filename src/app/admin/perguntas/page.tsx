@@ -1,3 +1,7 @@
+"use client";
+
+import { Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   listKitsAdmin,
   listProductsAdmin,
@@ -9,28 +13,35 @@ import {
 import { AdminNav } from "@/components/admin/admin-nav";
 import { TemplateManager } from "@/components/admin/template-manager";
 import { QuestionManager } from "@/components/admin/question-manager";
+import { PageError, PageLoading } from "@/components/ui/page-state";
+import { useAsync } from "@/lib/use-async";
 import { SERVICE_KIND_LABEL, EQUIPMENT_TYPE_LABEL } from "@/lib/types";
 import { formatBtu } from "@/lib/money";
+import { cn } from "@/lib/cn";
 
-export const dynamic = "force-dynamic";
+function QuestionsPageInner() {
+  const router = useRouter();
+  const selectedId = useSearchParams().get("template");
 
-export default async function PerguntasPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ template?: string }>;
-}) {
-  const params = await searchParams;
-  const [templates, services, kits, products] = await Promise.all([
-    listTemplatesAdmin(),
-    listServicesAdmin(),
-    listKitsAdmin(),
-    listProductsAdmin(),
-  ]);
+  const { data, error, loading } = useAsync(async () => {
+    const [templates, services, kits, products] = await Promise.all([
+      listTemplatesAdmin(),
+      listServicesAdmin(),
+      listKitsAdmin(),
+      listProductsAdmin(),
+    ]);
+    const selected = templates.find((template) => template.id === selectedId) ?? templates[0] ?? null;
+    const [questions, rules] = selected
+      ? await Promise.all([listQuestionsAdmin(selected.id), listRulesAdmin(selected.id)])
+      : [[], []];
+    return { templates, services, kits, products, selected, questions, rules };
+  });
 
-  const selected = templates.find((template) => template.id === params.template) ?? templates[0] ?? null;
-  const [questions, rules] = selected
-    ? await Promise.all([listQuestionsAdmin(selected.id), listRulesAdmin(selected.id)])
-    : [[], []];
+  if (loading && !data) return <PageLoading />;
+  if (error && !data) return <PageError message={error} />;
+  if (!data) return null;
+
+  const { templates, services, kits, products, selected, questions, rules } = data;
 
   return (
     <div className="space-y-4">
@@ -71,17 +82,19 @@ export default async function PerguntasPage({
 
           <div className="flex gap-1.5 overflow-x-auto pb-1">
             {templates.map((template) => (
-              <a
+              <button
                 key={template.id}
-                href={`/admin/perguntas?template=${template.id}`}
-                className={
+                type="button"
+                onClick={() => router.push(`/admin/perguntas?template=${template.id}`)}
+                className={cn(
+                  "shrink-0 rounded-lg px-2.5 py-1.5 text-[11px]",
                   template.id === selected.id
-                    ? "shrink-0 rounded-lg bg-ink-900 px-2.5 py-1.5 text-[11px] font-semibold text-white"
-                    : "shrink-0 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 ring-1 ring-inset ring-slate-200 hover:bg-slate-100"
-                }
+                    ? "bg-ink-900 font-semibold text-white"
+                    : "bg-slate-50 font-medium text-slate-600 ring-1 ring-inset ring-slate-200 hover:bg-slate-100",
+                )}
               >
                 {template.name}
-              </a>
+              </button>
             ))}
           </div>
 
@@ -100,5 +113,13 @@ export default async function PerguntasPage({
         </p>
       )}
     </div>
+  );
+}
+
+export default function PerguntasPage() {
+  return (
+    <Suspense fallback={<PageLoading />}>
+      <QuestionsPageInner />
+    </Suspense>
   );
 }

@@ -1,4 +1,4 @@
-import { query, queryOne, getOrganizationId } from "./db";
+import { getSupabase } from "./supabase/client";
 import type {
   CatalogKit,
   CatalogProduct,
@@ -9,282 +9,181 @@ import type {
   Template,
 } from "./types";
 
-/** Carrega todo o catálogo necessário para o assistente de orçamento. */
+/** Carrega todo o catálogo necessário para o assistente (via Supabase/PostgREST). */
 
-interface ProductRow {
-  id: string;
-  name: string;
-  unit: string;
-  price_cents: number;
-  category_id: string | null;
-  category_name: string | null;
-  active: boolean;
-  description: string | null;
+type CategoryEmbed = { category: { name: string | null; sort_order: number | null } | null };
+
+function mapProductRow(r: any): CatalogProduct {
+  return {
+    id: r.id,
+    name: r.name,
+    unit: r.unit,
+    priceCents: Number(r.price_cents ?? 0),
+    categoryId: r.category_id ?? null,
+    categoryName: r.category?.name ?? null,
+    active: Boolean(r.active),
+    description: r.description ?? null,
+  };
 }
 
-interface ServiceRow extends ProductRow {}
-
-interface QuestionRow {
-  id: string;
-  key: string;
-  text: string;
-  help_text: string | null;
-  type: string;
-  unit: string | null;
-  unit_options: string[] | null;
-  min_value: string | null;
-  max_value: string | null;
-  step: string;
-  quick_values: string[] | null;
-  required: boolean;
-  sort_order: number;
-  active: boolean;
-  action_type: string;
-  action_product_id: string | null;
-  action_service_id: string | null;
-  action_kit_id: string | null;
-  quantity_mode: string;
-  quantity_fixed: string;
-  quantity_question_id: string | null;
-}
-
-interface OptionRow {
-  id: string;
-  question_id: string;
-  value: string;
-  label: string;
-  description: string | null;
-  sort_order: number;
-  active: boolean;
-  action_type: string;
-  action_product_id: string | null;
-  action_service_id: string | null;
-  action_kit_id: string | null;
-  quantity_mode: string;
-  quantity_fixed: string;
-  quantity_question_id: string | null;
-}
-
-interface TemplateRow {
-  id: string;
-  service_kind: string;
-  equipment_type: string;
-  capacity_btu: number | null;
-  name: string;
-  subtitle: string | null;
-  description_template: string | null;
-  base_service_id: string | null;
-  pipe_kit_id: string | null;
-  sort_order: number;
-  active: boolean;
+function byCategoryThenName(a: CatalogProduct, b: CatalogProduct) {
+  const sortA = (a as any).__sort ?? 0;
+  const sortB = (b as any).__sort ?? 0;
+  if (sortA !== sortB) return sortA - sortB;
+  return a.name.localeCompare(b.name);
 }
 
 export async function loadProducts(onlyActive = true): Promise<CatalogProduct[]> {
-  const orgId = await getOrganizationId();
-  const rows = await query<ProductRow>(
-    `SELECT p.id, p.name, p.unit, p.price_cents, p.category_id, c.name AS category_name,
-            p.active, p.description
-       FROM products p
-       LEFT JOIN product_categories c ON c.id = p.category_id
-      WHERE p.org_id = $1 ${onlyActive ? "AND p.active = true" : ""}
-      ORDER BY c.sort_order NULLS LAST, p.name`,
-    [orgId],
-  );
-  return rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    unit: r.unit,
-    priceCents: Number(r.price_cents),
-    categoryId: r.category_id,
-    categoryName: r.category_name,
-    active: r.active,
-    description: r.description,
-  }));
+  const supabase = getSupabase();
+  let request = supabase
+    .from("products")
+    .select("id, name, unit, price_cents, category_id, active, description, category:product_categories(name, sort_order)")
+    .order("name");
+  if (onlyActive) request = request.eq("active", true);
+  const { data, error } = await request;
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as (CategoryEmbed & any)[]).map((row) => {
+    const product = mapProductRow(row);
+    (product as any).__sort = row.category?.sort_order ?? 0;
+    return product;
+  }).sort(byCategoryThenName);
 }
 
 export async function loadServices(onlyActive = true): Promise<CatalogService[]> {
-  const orgId = await getOrganizationId();
-  const rows = await query<ServiceRow>(
-    `SELECT s.id, s.name, s.unit, s.price_cents, s.category_id, c.name AS category_name,
-            s.active, s.description
-       FROM services s
-       LEFT JOIN service_categories c ON c.id = s.category_id
-      WHERE s.org_id = $1 ${onlyActive ? "AND s.active = true" : ""}
-      ORDER BY c.sort_order NULLS LAST, s.name`,
-    [orgId],
-  );
-  return rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    unit: r.unit,
-    priceCents: Number(r.price_cents),
-    categoryId: r.category_id,
-    categoryName: r.category_name,
-    active: r.active,
-    description: r.description,
-  }));
+  const supabase = getSupabase();
+  let request = supabase
+    .from("services")
+    .select("id, name, unit, price_cents, category_id, active, description, category:service_categories(name, sort_order)")
+    .order("name");
+  if (onlyActive) request = request.eq("active", true);
+  const { data, error } = await request;
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as (CategoryEmbed & any)[]).map((row) => {
+    const service = mapProductRow(row);
+    (service as any).__sort = row.category?.sort_order ?? 0;
+    return service;
+  }).sort(byCategoryThenName);
 }
 
 export async function loadKits(): Promise<CatalogKit[]> {
-  const orgId = await getOrganizationId();
-  const kits = await query<{ id: string; name: string }>(
-    "SELECT id, name FROM pipe_kits WHERE org_id = $1 AND active = true ORDER BY name",
-    [orgId],
-  );
-  const items = await query<{ kit_id: string; product_id: string; quantity_per_unit: string }>(
-    `SELECT i.kit_id, i.product_id, i.quantity_per_unit
-       FROM pipe_kit_items i
-       JOIN pipe_kits k ON k.id = i.kit_id
-      WHERE k.org_id = $1
-      ORDER BY i.sort_order`,
-    [orgId],
-  );
-  return kits.map((k) => ({
-    id: k.id,
-    name: k.name,
-    items: items
-      .filter((i) => i.kit_id === k.id)
-      .map((i) => ({ productId: i.product_id, quantityPerUnit: Number(i.quantity_per_unit) })),
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from("pipe_kits")
+    .select("id, name, active, items:pipe_kit_items(product_id, quantity_per_unit, sort_order)")
+    .eq("active", true)
+    .order("name");
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as any[]).map((kit) => ({
+    id: kit.id,
+    name: kit.name,
+    items: ((kit.items ?? []) as any[])
+      .slice()
+      .sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0))
+      .map((item) => ({
+        productId: item.product_id,
+        quantityPerUnit: Number(item.quantity_per_unit ?? 0),
+      })),
   }));
 }
 
-function mapAction(row: {
-  action_type: string;
-  action_product_id: string | null;
-  action_service_id: string | null;
-  action_kit_id: string | null;
-  quantity_mode: string;
-  quantity_fixed: string;
-  quantity_question_id: string | null;
-}) {
+function mapAction(row: any) {
   return {
     type: (row.action_type || "NONE") as "NONE" | "ADD_PRODUCT" | "ADD_SERVICE" | "ADD_KIT",
-    productId: row.action_product_id,
-    serviceId: row.action_service_id,
-    kitId: row.action_kit_id,
+    productId: row.action_product_id ?? null,
+    serviceId: row.action_service_id ?? null,
+    kitId: row.action_kit_id ?? null,
     quantityMode: (row.quantity_mode || "FIXED") as "ANSWER" | "FIXED" | "FROM_ANSWER",
     fixedQuantity: Number(row.quantity_fixed ?? 1),
-    quantityQuestionId: row.quantity_question_id,
+    quantityQuestionId: row.quantity_question_id ?? null,
   };
 }
 
 export async function loadTemplates(options: { includeInactive?: boolean } = {}): Promise<Template[]> {
-  const orgId = await getOrganizationId();
-  const templates = await query<TemplateRow>(
-    `SELECT id, service_kind, equipment_type, capacity_btu, name, subtitle, description_template,
-            base_service_id, pipe_kit_id, sort_order, active
-       FROM quote_templates
-      WHERE org_id = $1 ${options.includeInactive ? "" : "AND active = true"}
-      ORDER BY service_kind, sort_order, name`,
-    [orgId],
-  );
-  if (templates.length === 0) return [];
-
-  const questions = await query<QuestionRow>(
-    `SELECT q.* FROM quote_questions q
-       JOIN quote_templates t ON t.id = q.template_id
-      WHERE t.org_id = $1 ${options.includeInactive ? "" : "AND q.active = true"}
-      ORDER BY q.sort_order`,
-    [orgId],
-  );
-  const options_ = await query<OptionRow>(
-    `SELECT o.* FROM quote_question_options o
-       JOIN quote_questions q ON q.id = o.question_id
-       JOIN quote_templates t ON t.id = q.template_id
-      WHERE t.org_id = $1 AND o.active = true
-      ORDER BY o.sort_order`,
-    [orgId],
-  );
-  const rules = await query<{
-    id: string;
-    question_id: string;
-    condition_question_id: string;
-    operator: string;
-    value: string | null;
-    action: string;
-    active: boolean;
-  }>("SELECT id, question_id, condition_question_id, operator, value, action, active FROM quote_rules WHERE org_id = $1 AND active = true", [
-    orgId,
+  const supabase = getSupabase();
+  let templateQuery = supabase.from("quote_templates").select("*");
+  if (!options.includeInactive) templateQuery = templateQuery.eq("active", true);
+  const [templatesRes, questionsRes, optionsRes, rulesRes] = await Promise.all([
+    templateQuery.order("service_kind").order("sort_order").order("name"),
+    supabase.from("quote_questions").select("*").order("sort_order"),
+    supabase.from("quote_question_options").select("*").eq("active", true).order("sort_order"),
+    supabase.from("quote_rules").select("*").eq("active", true),
   ]);
 
-  const optionsByQuestion = new Map<string, OptionRow[]>();
-  for (const o of options_) {
-    const list = optionsByQuestion.get(o.question_id) ?? [];
-    list.push(o);
-    optionsByQuestion.set(o.question_id, list);
+  for (const res of [templatesRes, questionsRes, optionsRes, rulesRes]) {
+    if (res.error) throw new Error(res.error.message);
+  }
+
+  const templates = (templatesRes.data ?? []) as any[];
+  const questions = (questionsRes.data ?? []) as any[];
+  const optionRows = (optionsRes.data ?? []) as any[];
+  const rules = (rulesRes.data ?? []) as any[];
+
+  const optionsByQuestion = new Map<string, any[]>();
+  for (const option of optionRows) {
+    const list = optionsByQuestion.get(option.question_id) ?? [];
+    list.push(option);
+    optionsByQuestion.set(option.question_id, list);
   }
 
   const questionsByTemplate = new Map<string, Question[]>();
-  const templateIdByQuestion = new Map<string, string>();
-  for (const t of templates) templateIdByQuestion.set(t.id, t.id);
-  const questionTemplateMap = new Map<string, string>();
-  const rawQuestionTemplates = await query<{ id: string; template_id: string }>(
-    "SELECT id, template_id FROM quote_questions",
-  );
-  for (const r of rawQuestionTemplates) questionTemplateMap.set(r.id, r.template_id);
-
   for (const q of questions) {
-    const templateId = questionTemplateMap.get(q.id);
-    if (!templateId) continue;
-    const list = questionsByTemplate.get(templateId) ?? [];
+    const list = questionsByTemplate.get(q.template_id) ?? [];
     list.push({
       id: q.id,
       key: q.key,
       text: q.text,
-      helpText: q.help_text,
+      helpText: q.help_text ?? null,
       type: q.type as Question["type"],
-      unit: q.unit,
+      unit: q.unit ?? null,
       unitOptions: q.unit_options ?? null,
-      minValue: q.min_value ? Number(q.min_value) : null,
-      maxValue: q.max_value ? Number(q.max_value) : null,
+      minValue: q.min_value === null || q.min_value === undefined ? null : Number(q.min_value),
+      maxValue: q.max_value === null || q.max_value === undefined ? null : Number(q.max_value),
       step: Number(q.step ?? 1),
       quickValues: (q.quick_values ?? []).map(Number),
-      required: q.required,
-      sortOrder: q.sort_order,
-      active: q.active,
+      required: Boolean(q.required),
+      sortOrder: Number(q.sort_order ?? 0),
+      active: Boolean(q.active),
       action: mapAction(q),
       options: (optionsByQuestion.get(q.id) ?? []).map((o) => ({
         id: o.id,
         value: o.value,
         label: o.label,
-        description: o.description,
-        sortOrder: o.sort_order,
-        active: o.active,
+        description: o.description ?? null,
+        sortOrder: Number(o.sort_order ?? 0),
+        active: Boolean(o.active),
         action: mapAction(o),
       })),
     });
-    questionsByTemplate.set(templateId, list);
+    questionsByTemplate.set(q.template_id, list);
   }
 
   const rulesByTemplate = new Map<string, Rule[]>();
   for (const r of rules) {
-    const templateId = questionTemplateMap.get(r.question_id);
-    if (!templateId) continue;
-    const list = rulesByTemplate.get(templateId) ?? [];
+    const list = rulesByTemplate.get(r.template_id) ?? [];
     list.push({
       id: r.id,
       questionId: r.question_id,
       conditionQuestionId: r.condition_question_id,
       operator: r.operator as Rule["operator"],
-      value: r.value,
+      value: r.value ?? null,
       action: (r.action as "SHOW" | "HIDE") ?? "SHOW",
-      active: r.active,
+      active: Boolean(r.active),
     });
-    rulesByTemplate.set(templateId, list);
+    rulesByTemplate.set(r.template_id, list);
   }
 
   return templates.map((t) => ({
     id: t.id,
     serviceKind: t.service_kind as ServiceKind,
     equipmentType: t.equipment_type,
-    capacityBtu: t.capacity_btu === null ? null : Number(t.capacity_btu),
+    capacityBtu: t.capacity_btu === null || t.capacity_btu === undefined ? null : Number(t.capacity_btu),
     name: t.name,
-    subtitle: t.subtitle,
-    descriptionTemplate: t.description_template,
-    baseServiceId: t.base_service_id,
-    pipeKitId: t.pipe_kit_id,
-    sortOrder: t.sort_order,
-    active: t.active,
+    subtitle: t.subtitle ?? null,
+    descriptionTemplate: t.description_template ?? null,
+    baseServiceId: t.base_service_id ?? null,
+    pipeKitId: t.pipe_kit_id ?? null,
+    sortOrder: Number(t.sort_order ?? 0),
+    active: Boolean(t.active),
     questions: (questionsByTemplate.get(t.id) ?? []).sort((a, b) => a.sortOrder - b.sortOrder),
     rules: rulesByTemplate.get(t.id) ?? [],
   }));
@@ -312,85 +211,91 @@ export interface Organization {
 }
 
 export async function loadOrganization(): Promise<Organization> {
-  const orgId = await getOrganizationId();
-  const row = await queryOne<{
-    id: string;
-    name: string;
-    legal_name: string | null;
-    document: string | null;
-    phone: string | null;
-    whatsapp: string | null;
-    email: string | null;
-    address: string | null;
-    website: string | null;
-    instagram: string | null;
-    logo_url: string | null;
-    primary_color: string;
-    secondary_color: string;
-    footer_note: string | null;
-    quote_validity_days: number;
-    execution_days: string | null;
-    warranty_text: string | null;
-    terms_text: string | null;
-  }>("SELECT * FROM organizations WHERE id = $1", [orgId]);
-  if (!row) throw new Error("Organização não encontrada");
+  const supabase = getSupabase();
+  const { data, error } = await supabase.from("organizations").select("*").limit(1).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) throw new Error("Organização não encontrada");
+  const row = data as any;
   return {
     id: row.id,
     name: row.name,
-    legalName: row.legal_name,
-    document: row.document,
-    phone: row.phone,
-    whatsapp: row.whatsapp,
-    email: row.email,
-    address: row.address,
-    website: row.website,
-    instagram: row.instagram,
-    logoUrl: row.logo_url,
+    legalName: row.legal_name ?? null,
+    document: row.document ?? null,
+    phone: row.phone ?? null,
+    whatsapp: row.whatsapp ?? null,
+    email: row.email ?? null,
+    address: row.address ?? null,
+    website: row.website ?? null,
+    instagram: row.instagram ?? null,
+    logoUrl: row.logo_url ?? null,
     primaryColor: row.primary_color || "#0e4f7f",
     secondaryColor: row.secondary_color || "#22b8cf",
-    footerNote: row.footer_note,
+    footerNote: row.footer_note ?? null,
     quoteValidityDays: Number(row.quote_validity_days ?? 10),
-    executionDays: row.execution_days,
-    warrantyText: row.warranty_text,
-    termsText: row.terms_text,
+    executionDays: row.execution_days ?? null,
+    warrantyText: row.warranty_text ?? null,
+    termsText: row.terms_text ?? null,
   };
 }
 
 export async function loadPaymentMethods(): Promise<
   { id: string; name: string; note: string | null; maxInstallments: number | null; active: boolean }[]
 > {
-  const orgId = await getOrganizationId();
-  const rows = await query<{
-    id: string;
-    name: string;
-    note: string | null;
-    max_installments: number | null;
-    active: boolean;
-  }>(
-    "SELECT id, name, note, max_installments, active FROM payment_methods WHERE org_id = $1 AND active = true ORDER BY sort_order, name",
-    [orgId],
-  );
-  return rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    note: r.note,
-    maxInstallments: r.max_installments === null ? null : Number(r.max_installments),
-    active: r.active,
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from("payment_methods")
+    .select("id, name, note, max_installments, active")
+    .eq("active", true)
+    .order("sort_order")
+    .order("name");
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as any[]).map((row) => ({
+    id: row.id,
+    name: row.name,
+    note: row.note ?? null,
+    maxInstallments: row.max_installments === null || row.max_installments === undefined ? null : Number(row.max_installments),
+    active: Boolean(row.active),
   }));
 }
 
 export async function loadDocumentTemplate() {
-  const orgId = await getOrganizationId();
-  return queryOne<{
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from("document_templates")
+    .select("id, name, intro_text, terms_text, footer_text, show_logo")
+    .order("is_default", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data as {
     id: string;
     name: string;
     intro_text: string | null;
     terms_text: string | null;
     footer_text: string | null;
     show_logo: boolean;
-  }>("SELECT id, name, intro_text, terms_text, footer_text, show_logo FROM document_templates WHERE org_id = $1 ORDER BY is_default DESC LIMIT 1", [
-    orgId,
-  ]);
+  } | null;
+}
+
+export interface CustomerOption {
+  id: string;
+  name: string;
+  phone: string | null;
+  whatsapp: string | null;
+  email: string | null;
+  document: string | null;
+  address: string | null;
+}
+
+export async function loadCustomers(): Promise<CustomerOption[]> {
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from("customers")
+    .select("id, name, phone, whatsapp, email, document, address")
+    .order("name")
+    .limit(200);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as CustomerOption[];
 }
 
 /** Catálogo completo usado pelo assistente (payload único para o cliente). */
@@ -406,17 +311,8 @@ export async function loadWizardData() {
   ]);
 
   const missingPrices =
-    products.filter((p) => p.priceCents === 0).length +
-    services.filter((s) => s.priceCents === 0).length;
+    products.filter((product) => product.priceCents === 0).length +
+    services.filter((service) => service.priceCents === 0).length;
 
-  return {
-    templates,
-    products,
-    services,
-    kits,
-    org,
-    payments,
-    doc,
-    missingPrices,
-  };
+  return { templates, products, services, kits, org, payments, doc, missingPrices };
 }

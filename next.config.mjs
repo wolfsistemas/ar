@@ -1,8 +1,12 @@
-// PGlite (WASM Postgres) e react-pdf dependem de recursos nativos do Node.
-// Mantendo-os fora do bundle do servidor evitamos problemas de resolução.
+// Build estático para GitHub Pages. O app fala direto com o Supabase no navegador.
+const basePath = process.env.NEXT_PUBLIC_BASE_PATH || "";
+
 /** @type {import("next").NextConfig} */
 const nextConfig = {
-  serverExternalPackages: ["@electric-sql/pglite", "@react-pdf/renderer"],
+  output: "export",
+  trailingSlash: true,
+  basePath: basePath || undefined,
+  images: { unoptimized: true },
 };
 
 export default nextConfig;

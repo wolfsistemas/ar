@@ -1,8 +1,7 @@
-"use server";
-
-import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { execute, getOrganizationId, queryOne } from "@/lib/db";
+import { getOrganizationId } from "@/lib/auth";
+import { bumpDataVersion } from "@/lib/refresh";
+import { getSupabase } from "@/lib/supabase/client";
 
 export type AdminResult = { ok: true } | { ok: false; error: string };
 
@@ -42,37 +41,31 @@ export async function saveOrganizationAction(
   const data = parsed.data;
   try {
     const orgId = await getOrganizationId();
-    await execute(
-      `UPDATE organizations SET
-        name = $1, legal_name = $2, document = $3, phone = $4, whatsapp = $5, email = $6,
-        address = $7, website = $8, instagram = $9, logo_url = $10, primary_color = $11,
-        secondary_color = $12, footer_note = $13, quote_validity_days = $14, execution_days = $15,
-        warranty_text = $16, terms_text = $17, updated_at = now()
-       WHERE id = $18`,
-      [
-        data.name,
-        data.legalName || null,
-        data.document || null,
-        data.phone || null,
-        data.whatsapp || null,
-        data.email || null,
-        data.address || null,
-        data.website || null,
-        data.instagram || null,
-        data.logoUrl || null,
-        data.primaryColor,
-        data.secondaryColor,
-        data.footerNote || null,
-        data.quoteValidityDays,
-        data.executionDays || null,
-        data.warrantyText || null,
-        data.termsText || null,
-        orgId,
-      ],
-    );
-    revalidatePath("/admin/empresa");
-    revalidatePath("/");
-    revalidatePath("/orcamentos/novo");
+    const { error } = await getSupabase()
+      .from("organizations")
+      .update({
+        name: data.name,
+        legal_name: data.legalName || null,
+        document: data.document || null,
+        phone: data.phone || null,
+        whatsapp: data.whatsapp || null,
+        email: data.email || null,
+        address: data.address || null,
+        website: data.website || null,
+        instagram: data.instagram || null,
+        logo_url: data.logoUrl || null,
+        primary_color: data.primaryColor,
+        secondary_color: data.secondaryColor,
+        footer_note: data.footerNote || null,
+        quote_validity_days: data.quoteValidityDays,
+        execution_days: data.executionDays || null,
+        warranty_text: data.warrantyText || null,
+        terms_text: data.termsText || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", orgId);
+    if (error) throw new Error(error.message);
+    bumpDataVersion();
     return { ok: true };
   } catch (error) {
     return fail(error, "Não foi possível salvar os dados da empresa.");
@@ -95,22 +88,19 @@ export async function savePaymentMethodAction(
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
   const data = parsed.data;
   try {
-    const orgId = await getOrganizationId();
-    if (data.id) {
-      await execute(
-        `UPDATE payment_methods SET name = $1, note = $2, max_installments = $3, active = $4, sort_order = $5
-         WHERE id = $6 AND org_id = $7`,
-        [data.name, data.note || null, data.maxInstallments ?? null, data.active, data.sortOrder, data.id, orgId],
-      );
-    } else {
-      await execute(
-        `INSERT INTO payment_methods (org_id, name, note, max_installments, active, sort_order)
-         VALUES ($1,$2,$3,$4,$5,$6)`,
-        [orgId, data.name, data.note || null, data.maxInstallments ?? null, data.active, data.sortOrder],
-      );
-    }
-    revalidatePath("/admin/pagamentos");
-    revalidatePath("/orcamentos/novo");
+    const supabase = getSupabase();
+    const values = {
+      name: data.name,
+      note: data.note || null,
+      max_installments: data.maxInstallments ?? null,
+      active: data.active,
+      sort_order: data.sortOrder,
+    };
+    const { error } = data.id
+      ? await supabase.from("payment_methods").update(values).eq("id", data.id)
+      : await supabase.from("payment_methods").insert({ ...values, org_id: await getOrganizationId() });
+    if (error) throw new Error(error.message);
+    bumpDataVersion();
     return { ok: true };
   } catch (error) {
     return fail(error, "Não foi possível salvar a forma de pagamento.");
@@ -119,10 +109,15 @@ export async function savePaymentMethodAction(
 
 export async function deletePaymentMethodAction(id: string): Promise<AdminResult> {
   try {
-    const orgId = await getOrganizationId();
-    await execute("UPDATE quotes SET payment_method_id = NULL WHERE payment_method_id = $1", [id]);
-    await execute("DELETE FROM payment_methods WHERE id = $1 AND org_id = $2", [id, orgId]);
-    revalidatePath("/admin/pagamentos");
+    const supabase = getSupabase();
+    const { error: clearError } = await supabase
+      .from("quotes")
+      .update({ payment_method_id: null })
+      .eq("payment_method_id", id);
+    if (clearError) throw new Error(clearError.message);
+    const { error } = await supabase.from("payment_methods").delete().eq("id", id);
+    if (error) throw new Error(error.message);
+    bumpDataVersion();
     return { ok: true };
   } catch (error) {
     return fail(error, "Não foi possível excluir a forma de pagamento.");
@@ -145,42 +140,29 @@ export async function saveDocumentTemplateAction(
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
   const data = parsed.data;
   try {
-    const orgId = await getOrganizationId();
+    const supabase = getSupabase();
+    const values = {
+      name: data.name,
+      intro_text: data.introText || null,
+      terms_text: data.termsText || null,
+      footer_text: data.footerText || null,
+      show_logo: data.showLogo,
+    };
     if (data.id) {
-      await execute(
-        `UPDATE document_templates SET name = $1, intro_text = $2, terms_text = $3, footer_text = $4, show_logo = $5
-         WHERE id = $6 AND org_id = $7`,
-        [
-          data.name,
-          data.introText || null,
-          data.termsText || null,
-          data.footerText || null,
-          data.showLogo,
-          data.id,
-          orgId,
-        ],
-      );
+      const { error } = await supabase.from("document_templates").update(values).eq("id", data.id);
+      if (error) throw new Error(error.message);
     } else {
-      const existing = await queryOne<{ count: number }>(
-        "SELECT count(*)::int AS count FROM document_templates WHERE org_id = $1",
-        [orgId],
-      );
-      await execute(
-        `INSERT INTO document_templates (org_id, name, is_default, intro_text, terms_text, footer_text, show_logo)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-        [
-          orgId,
-          data.name,
-          Number(existing?.count ?? 0) === 0,
-          data.introText || null,
-          data.termsText || null,
-          data.footerText || null,
-          data.showLogo,
-        ],
-      );
+      const orgId = await getOrganizationId();
+      const { count } = await supabase
+        .from("document_templates")
+        .select("id", { count: "exact", head: true })
+        .eq("org_id", orgId);
+      const { error } = await supabase
+        .from("document_templates")
+        .insert({ ...values, org_id: orgId, is_default: (count ?? 0) === 0 });
+      if (error) throw new Error(error.message);
     }
-    revalidatePath("/admin/template");
-    revalidatePath("/orcamentos");
+    bumpDataVersion();
     return { ok: true };
   } catch (error) {
     return fail(error, "Não foi possível salvar o modelo de documento.");

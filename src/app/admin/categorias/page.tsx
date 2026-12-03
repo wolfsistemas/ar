@@ -1,14 +1,23 @@
+"use client";
+
 import { listCategories } from "@/lib/admin";
 import { AdminNav } from "@/components/admin/admin-nav";
 import { CategoryManager } from "@/components/admin/category-manager";
+import { PageError, PageLoading } from "@/components/ui/page-state";
+import { useAsync } from "@/lib/use-async";
 
-export const dynamic = "force-dynamic";
+export default function CategoriasPage() {
+  const { data, error, loading } = useAsync(async () => {
+    const [productCategories, serviceCategories] = await Promise.all([
+      listCategories("PRODUCT"),
+      listCategories("SERVICE"),
+    ]);
+    return { productCategories, serviceCategories };
+  });
 
-export default async function CategoriasPage() {
-  const [productCategories, serviceCategories] = await Promise.all([
-    listCategories("PRODUCT"),
-    listCategories("SERVICE"),
-  ]);
+  if (loading && !data) return <PageLoading />;
+  if (error && !data) return <PageError message={error} />;
+  if (!data) return null;
 
   return (
     <div className="space-y-4">
@@ -25,13 +34,13 @@ export default async function CategoriasPage() {
           kind="PRODUCT"
           title="Categorias de produtos"
           description="Ex.: Tubulação, Elétrica, Fixação, Refrigerantes."
-          categories={productCategories}
+          categories={data.productCategories}
         />
         <CategoryManager
           kind="SERVICE"
           title="Categorias de serviços"
           description="Ex.: Instalação, Higienização, Manutenção, Elétrica."
-          categories={serviceCategories}
+          categories={data.serviceCategories}
         />
       </div>
     </div>

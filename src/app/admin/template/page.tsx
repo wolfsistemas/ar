@@ -1,11 +1,16 @@
+"use client";
+
 import { getDocumentTemplateAdmin } from "@/lib/admin";
 import { AdminNav } from "@/components/admin/admin-nav";
 import { DocumentForm } from "@/components/admin/document-form";
+import { PageError, PageLoading } from "@/components/ui/page-state";
+import { useAsync } from "@/lib/use-async";
 
-export const dynamic = "force-dynamic";
+export default function TemplatePage() {
+  const { data: template, error, loading } = useAsync(getDocumentTemplateAdmin);
 
-export default async function TemplatePage() {
-  const template = await getDocumentTemplateAdmin();
+  if (loading && !template) return <PageLoading />;
+  if (error && !template) return <PageError message={error} />;
 
   return (
     <div className="space-y-4">

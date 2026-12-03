@@ -1,153 +1,114 @@
-import { cookies } from "next/headers";
-import { randomBytes, scryptSync, timingSafeEqual, createHash } from "node:crypto";
-import { query, queryOne, execute } from "./db";
+import { getSupabase } from "./supabase/client";
 
 export type AuthUser = {
   id: string;
-  org_id: string;
+  orgId: string;
   email: string;
   name: string | null;
   role: string;
-  active: boolean;
 };
 
-const SESSION_COOKIE = "climaorca_session";
-const SESSION_TTL_DAYS = 7;
+let cachedOrgId: string | null = null;
 
-function hashToken(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
+const MESSAGES: Record<string, string> = {
+  "Invalid login credentials": "E-mail ou senha inválidos.",
+  "Email not confirmed": "Confirme seu e-mail antes de entrar.",
+  "User already registered": "Este e-mail já possui conta. Use a aba Entrar.",
+  "Password should be at least 6 characters": "A senha precisa ter ao menos 6 caracteres.",
+  "Signups not allowed for this instance": "Cadastro desativado neste projeto.",
+  "Failed to fetch": "Não foi possível falar com o Supabase. Verifique a conexão e as chaves.",
+};
+
+function translate(message: string): string {
+  return MESSAGES[message] ?? message;
 }
 
-export function hashPassword(password: string): string {
-  const salt = randomBytes(16).toString("hex");
-  const hash = scryptSync(password, salt, 64).toString("hex");
-  return `${salt}:${hash}`;
+export function clearOrgCache() {
+  cachedOrgId = null;
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
-  const [salt, hash] = stored.split(":");
-  if (!salt || !hash) return false;
-  const computed = scryptSync(password, salt, 64);
-  const storedBuf = Buffer.from(hash, "hex");
-  if (storedBuf.length !== computed.length) return false;
-  return timingSafeEqual(storedBuf, computed);
+/** Organização do usuário logado (RLS garante que só a própria aparece). */
+export async function getOrganizationId(): Promise<string> {
+  if (cachedOrgId) return cachedOrgId;
+  const supabase = getSupabase();
+  const { data, error } = await supabase.from("org_members").select("org_id").limit(1).maybeSingle();
+  if (error) throw new Error(translate(error.message));
+  if (!data?.org_id) throw new Error("Sua conta ainda não está vinculada a uma empresa.");
+  cachedOrgId = data.org_id as string;
+  return cachedOrgId;
 }
 
-export async function createSession(userId: string): Promise<void> {
-  const token = randomBytes(32).toString("hex");
-  const tokenHash = hashToken(token);
-  const expires = new Date(Date.now() + SESSION_TTL_DAYS * 24 * 60 * 60 * 1000);
-  await execute(
-    "INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)",
-    [userId, tokenHash, expires.toISOString()],
-  );
-  const cookieStore = await cookies();
-  cookieStore.set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    expires,
-  });
-}
-
-export async function getCurrentSession(): Promise<{ user: AuthUser; sessionId: string } | null> {
-  const cookieStore = await cookies();
-  const token = cookieStore.get(SESSION_COOKIE)?.value;
-  if (!token) return null;
-  const tokenHash = hashToken(token);
-  const row = await queryOne<{
-    session_id: string;
-    expires_at: string;
-    id: string;
-    org_id: string;
-    email: string;
-    name: string | null;
-    role: string;
-    active: boolean;
-  }>(
-    `SELECT s.id AS session_id, s.expires_at,
-            u.id, u.org_id, u.email, u.name, u.role, u.active
-     FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = $1`,
-    [tokenHash],
-  );
-  if (!row) return null;
-  if (new Date(row.expires_at) < new Date()) {
-    await execute("DELETE FROM sessions WHERE id = $1", [row.session_id]);
-    return null;
+export async function getSessionUser(): Promise<AuthUser | null> {
+  const supabase = getSupabase();
+  const { data } = await supabase.auth.getSession();
+  const user = data.session?.user;
+  if (!user) return null;
+  let orgId: string | null = null;
+  try {
+    orgId = await getOrganizationId();
+  } catch {
+    orgId = null;
   }
-  if (!row.active) return null;
   return {
-    sessionId: row.session_id,
-    user: {
-      id: row.id,
-      org_id: row.org_id,
-      email: row.email,
-      name: row.name,
-      role: row.role,
-      active: row.active,
-    },
+    id: user.id,
+    orgId: orgId ?? "",
+    email: user.email ?? "",
+    name: (user.user_metadata?.name as string | undefined) ?? null,
+    role: "owner",
   };
 }
 
-export async function getCurrentUser(): Promise<AuthUser | null> {
-  const s = await getCurrentSession();
-  return s ? s.user : null;
-}
-
-export async function getCurrentOrgId(): Promise<string | null> {
-  const u = await getCurrentUser();
-  return u ? u.org_id : null;
-}
-
 export async function login(email: string, password: string): Promise<{ ok: boolean; error?: string }> {
-  const row = await queryOne<{ id: string; password_hash: string; active: boolean }>(
-    "SELECT id, password_hash, active FROM users WHERE email = $1",
-    [email.toLowerCase().trim()],
-  );
-  if (!row) return { ok: false, error: "Credenciais inválidas" };
-  if (!row.active) return { ok: false, error: "Usuário inativo" };
-  if (!verifyPassword(password, row.password_hash)) return { ok: false, error: "Credenciais inválidas" };
-  await createSession(row.id);
+  clearOrgCache();
+  const supabase = getSupabase();
+  const { error } = await supabase.auth.signInWithPassword({
+    email: email.trim().toLowerCase(),
+    password,
+  });
+  if (error) return { ok: false, error: translate(error.message) };
   return { ok: true };
 }
 
-export async function logout(): Promise<void> {
-  const cookieStore = await cookies();
-  const token = cookieStore.get(SESSION_COOKIE)?.value;
-  if (token) {
-    await execute("DELETE FROM sessions WHERE token_hash = $1", [hashToken(token)]);
-  }
-  cookieStore.delete(SESSION_COOKIE);
-}
-
-export async function registerFirstUser(
+/**
+ * Cria a conta no Supabase Auth e vincula o usuário a uma organização.
+ * O primeiro usuário assume a empresa já cadastrada; os demais recebem uma
+ * organização nova com o catálogo padrão copiado (multitenant).
+ */
+export async function register(
   email: string,
   password: string,
   name: string,
   orgName: string,
 ): Promise<{ ok: boolean; error?: string }> {
-  const count = await queryOne<{ c: string }>("SELECT count(*)::text AS c FROM users");
-  if (count && Number(count.c) > 0) {
-    return { ok: false, error: "Já existe usuário cadastrado" };
+  clearOrgCache();
+  const supabase = getSupabase();
+  const { data, error } = await supabase.auth.signUp({
+    email: email.trim().toLowerCase(),
+    password,
+    options: { data: { name } },
+  });
+  if (error) return { ok: false, error: translate(error.message) };
+  if (!data.session) {
+    return {
+      ok: false,
+      error:
+        "A conta foi criada, mas o Supabase exige confirmação de e-mail. Ative a confirmação automática (Authentication → Providers → Email) para entrar direto.",
+    };
   }
-  // cria org + usuário admin
-  const orgRows = await execute<{ id: string }>(
-    "INSERT INTO organizations (name) VALUES ($1) RETURNING id",
-    [orgName || "Minha empresa"],
-  );
-  const orgId = orgRows[0].id;
-  const hash = hashPassword(password);
-  const userRows = await execute<{ id: string }>(
-    "INSERT INTO users (org_id, email, name, password_hash, role) VALUES ($1, $2, $3, $4, 'admin') RETURNING id",
-    [orgId, email.toLowerCase().trim(), name || "Administrador", hash],
-  );
-  await createSession(userRows[0].id);
+  const { error: bootError } = await supabase.rpc("bootstrap_org", {
+    p_org_name: orgName || null,
+    p_name: name || null,
+  });
+  if (bootError) return { ok: false, error: translate(bootError.message) };
   return { ok: true };
 }
 
-export async function hasAnyUser(): Promise<boolean> {
-  const row = await queryOne<{ c: string }>("SELECT count(*)::text AS c FROM users");
-  return !!row && Number(row.c) > 0;
+export async function logout(): Promise<void> {
+  clearOrgCache();
+  await getSupabase().auth.signOut();
+}
+
+export async function hasSession(): Promise<boolean> {
+  const { data } = await getSupabase().auth.getSession();
+  return Boolean(data.session);
 }

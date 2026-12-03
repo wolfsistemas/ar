@@ -1,11 +1,17 @@
+"use client";
+
 import { loadOrganization } from "@/lib/catalog";
 import { AdminNav } from "@/components/admin/admin-nav";
 import { CompanyForm } from "@/components/admin/company-form";
+import { PageError, PageLoading } from "@/components/ui/page-state";
+import { useAsync } from "@/lib/use-async";
 
-export const dynamic = "force-dynamic";
+export default function EmpresaPage() {
+  const { data: org, error, loading } = useAsync(loadOrganization);
 
-export default async function EmpresaPage() {
-  const org = await loadOrganization();
+  if (loading && !org) return <PageLoading />;
+  if (error && !org) return <PageError message={error} />;
+  if (!org) return null;
 
   return (
     <div className="space-y-4">

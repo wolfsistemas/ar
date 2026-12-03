@@ -272,7 +272,7 @@ export function QuoteEditor({
   const duplicate = () => {
     startTransition(async () => {
       const result = await duplicateQuoteAction(quote.id);
-      if (result.ok) router.push(`/orcamentos/${result.id}`);
+      if (result.ok) router.push(`/orcamentos/detalhe?id=${result.id}`);
       else setError(result.error);
     });
   };
@@ -309,10 +309,10 @@ export function QuoteEditor({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <ButtonLink href={`/orcamentos/${quote.id}/pdf`} target="_blank" variant="secondary">
+          <ButtonLink href={`/orcamentos/pdf?id=${quote.id}`} target="_blank" variant="secondary">
             <ExternalLink size={15} /> Ver PDF
           </ButtonLink>
-          <ButtonLink href={`/orcamentos/${quote.id}/pdf?download=1`} variant="secondary">
+          <ButtonLink href={`/orcamentos/pdf?id=${quote.id}&download=1`} variant="secondary">
             <Download size={15} /> Baixar
           </ButtonLink>
           <Button variant="secondary" onClick={duplicate} disabled={pending}>
