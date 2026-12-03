@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Minus, Plus, Search } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { numericAnswer } from "@/lib/engine";
-import { parseQuantity } from "@/lib/money";
+import { parseQuantity, quantityToInput } from "@/lib/money";
 import type { AnswerValue, CatalogProduct, CatalogService, Question } from "@/lib/types";
 import { UNIT_LABEL } from "@/lib/types";
 
@@ -47,7 +47,7 @@ function NumberQuestion({
   onChange: (value: AnswerValue) => void;
 }) {
   const parsed = numericAnswer(answer);
-  const [text, setText] = useState(parsed ? String(parsed.value).replace(".", ",") : "");
+  const [text, setText] = useState(parsed ? quantityToInput(parsed.value) : "");
   const unit = parsed?.unit ?? question.unitOptions?.[0] ?? question.unit ?? "";
 
   useEffect(() => {
@@ -65,7 +65,7 @@ function NumberQuestion({
   const bump = (delta: number) => {
     const current = parseQuantity(text) || 0;
     const next = Math.max(0, Number((current + delta).toFixed(3)));
-    commit(String(next).replace(".", ","));
+    commit(quantityToInput(next));
   };
 
   return (
@@ -109,7 +109,7 @@ function NumberQuestion({
               <button
                 key={value}
                 type="button"
-                onClick={() => commit(String(value).replace(".", ","))}
+                onClick={() => commit(quantityToInput(value))}
                 className={cn(
                   "h-10 rounded-full border px-4 text-sm font-semibold tabular transition-colors",
                   active
@@ -117,7 +117,7 @@ function NumberQuestion({
                     : "border-slate-200 bg-white text-ink-700 hover:border-brand-300",
                 )}
               >
-                {String(value).replace(".", ",")} {UNIT_LABEL[unit] ?? unit ?? ""}
+                {quantityToInput(value)} {UNIT_LABEL[unit] ?? unit ?? ""}
               </button>
             );
           })}

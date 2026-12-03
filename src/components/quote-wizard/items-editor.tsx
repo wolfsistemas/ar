@@ -1,11 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { PackagePlus, Plus, Search, Trash2, Wrench } from "lucide-react";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { centsToInput, formatBRL, formatQuantity, itemTotalCents, parseMoneyToCents, parseQuantity } from "@/lib/money";
+import { centsToInput, formatBRL, formatQuantity, itemTotalCents, parseMoneyToCents, parseQuantity, quantityToInput } from "@/lib/money";
 import type { CatalogProduct, CatalogService, DraftItem } from "@/lib/types";
 import { UNIT_LABEL } from "@/lib/types";
 import type { ItemOverride } from "./types";
@@ -18,6 +18,11 @@ function QuantityControl({
   onChange: (next: number) => void;
 }) {
   const [text, setText] = useState(formatQuantity(value).replace(/\u00a0/g, " "));
+
+  // Mantém o campo em sincronia com os botões +/− sem atrapalhar a digitação.
+  useEffect(() => {
+    setText((current) => (parseQuantity(current) === value ? current : quantityToInput(value)));
+  }, [value]);
 
   return (
     <div className="flex items-center gap-1">

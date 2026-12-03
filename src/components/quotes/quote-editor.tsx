@@ -27,6 +27,7 @@ import {
   itemTotalCents,
   parseMoneyToCents,
   parseQuantity,
+  quantityToInput,
   quoteNumberLabel,
 } from "@/lib/money";
 import { computeTotals } from "@/lib/engine";
@@ -77,7 +78,7 @@ function toEditItem(item: QuoteItemRow): EditItem {
     description: item.description,
     detail: item.detail,
     unit: item.unit,
-    quantity: String(Number(item.quantity)),
+    quantity: quantityToInput(item.quantity),
     price: centsToInput(Number(item.unit_price_cents)),
     manualPrice: item.manual_price,
     manualItem: item.manual_item,
