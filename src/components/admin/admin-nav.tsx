@@ -1,5 +1,9 @@
+"use client";
+
 import Link from "next/link";
 import { cn } from "@/lib/cn";
+import { isSuperAdmin } from "@/lib/platform";
+import { useAsync } from "@/lib/use-async";
 
 const sections = [
   { href: "/admin", label: "Visão geral" },
@@ -13,10 +17,15 @@ const sections = [
   { href: "/admin/template", label: "Modelo do PDF" },
 ];
 
+const platformSection = { href: "/admin/plataforma", label: "Plataforma" };
+
 export function AdminNav({ current }: { current: string }) {
+  const { data: superAdmin } = useAsync(isSuperAdmin);
+  const items = superAdmin ? [...sections, platformSection] : sections;
+
   return (
     <div className="flex gap-1.5 overflow-x-auto pb-1">
-      {sections.map((section) => {
+      {items.map((section) => {
         const active = current === section.href;
         return (
           <Link
